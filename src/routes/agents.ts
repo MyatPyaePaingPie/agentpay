@@ -1,50 +1,79 @@
-import { Router } from 'express';
+import { Router, Response } from 'express';
 import { randomUUID } from 'node:crypto';
 import { getStore } from '../store';
 import { ledger } from '../xrpl/ledger';
-import { humanAuth } from '../middleware/auth';
+import { humanAuth, requireOrg, callerMayAccess, accessDenialStatus } from '../middleware/auth';
+import { generateAgentToken, hashToken } from '../util/tokens';
 import { config } from '../config';
 import { Agent, Policy } from '../types';
 
 export const agentsRouter = Router();
 
-/** POST /agents — provision an agent: generate funded identity wallet + attach policy. */
-agentsRouter.post('/', async (req, res) => {
-  const {
-    name,
-    daily_limit,
-    hard_limit_per_tx,
-    allowed_categories,
-    soft_limit_per_tx,
-    velocity_max_tx,
-    velocity_window_sec,
-  } = req.body ?? {};
+const NUMERIC_POLICY_FIELDS = [
+  'daily_limit',
+  'hard_limit_per_tx',
+  'soft_limit_per_tx',
+  'velocity_max_tx',
+  'velocity_window_sec',
+] as const;
+
+/** Validate a policy field value; returns an error code or null if valid. */
+function validatePolicyField(key: string, value: unknown): string | null {
+  if (key === 'allowed_categories') {
+    if (!Array.isArray(value) || value.length === 0 || !value.every((c) => typeof c === 'string')) {
+      return 'allowed_categories_must_be_nonempty_string_array';
+    }
+    return null;
+  }
+  if ((NUMERIC_POLICY_FIELDS as readonly string[]).includes(key)) {
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+      return `${key}_must_be_a_nonnegative_number`;
+    }
+  }
+  return null;
+}
+
+/** POST /agents — provision an agent: funded identity wallet + scoped token + policy. */
+agentsRouter.post('/', requireOrg, async (req, res) => {
+  const caller = res.locals.caller!;
+  const body = req.body ?? {};
+  const { name } = body;
 
   if (!name || typeof name !== 'string') {
     return res.status(400).json({ error: 'name_required' });
   }
-  if (typeof daily_limit !== 'number' || typeof hard_limit_per_tx !== 'number') {
+  // Validate every provided policy field up front.
+  for (const key of ['daily_limit', 'hard_limit_per_tx', 'allowed_categories', ...NUMERIC_POLICY_FIELDS]) {
+    if (key in body) {
+      const err = validatePolicyField(key, body[key]);
+      if (err) return res.status(400).json({ error: err });
+    }
+  }
+  if (typeof body.daily_limit !== 'number' || typeof body.hard_limit_per_tx !== 'number') {
     return res.status(400).json({ error: 'daily_limit_and_hard_limit_per_tx_required' });
   }
-  if (!Array.isArray(allowed_categories) || allowed_categories.length === 0) {
+  if (!Array.isArray(body.allowed_categories) || body.allowed_categories.length === 0) {
     return res.status(400).json({ error: 'allowed_categories_required' });
   }
 
   const wallet = await ledger.provisionAgentWallet();
+  const agentToken = generateAgentToken();
   const policy: Policy = {
-    daily_limit,
-    hard_limit_per_tx,
-    allowed_categories,
-    soft_limit_per_tx,
-    velocity_max_tx,
-    velocity_window_sec,
+    daily_limit: body.daily_limit,
+    hard_limit_per_tx: body.hard_limit_per_tx,
+    allowed_categories: body.allowed_categories,
+    soft_limit_per_tx: body.soft_limit_per_tx,
+    velocity_max_tx: body.velocity_max_tx,
+    velocity_window_sec: body.velocity_window_sec,
   };
   const agent: Agent = {
     agent_id: `agt_${randomUUID().slice(0, 8)}`,
+    org_id: caller.orgId,
     name,
     wallet_address: wallet.address,
     wallet_seed: wallet.seed,
     wallet_funded: wallet.funded,
+    agent_token_hash: hashToken(agentToken),
     policy_id: `pol_${randomUUID().slice(0, 8)}`,
     policy,
     frozen: false,
@@ -57,37 +86,43 @@ agentsRouter.post('/', async (req, res) => {
     wallet_address: agent.wallet_address,
     wallet_funded: agent.wallet_funded,
     policy_id: agent.policy_id,
+    // Shown ONCE. Give this scoped token to the agent runtime; never the org key.
+    agent_token: agentToken,
     explorer: `${config.xrpl.explorerAccountBase}${agent.wallet_address}`,
   });
 });
 
-/** GET /agents — list all agents (seeds stripped). */
-agentsRouter.get('/', async (_req, res) => {
-  const agents = await getStore().listAgents();
+/** GET /agents — list agents in the caller's org (operators only). */
+agentsRouter.get('/', requireOrg, async (_req, res) => {
+  const caller = res.locals.caller!;
+  const agents = await getStore().listAgents(caller.orgId);
   res.json(agents.map(publicAgent));
 });
 
-/** GET /agents/:id — fetch one agent. */
+/** GET /agents/:id — fetch one agent the caller is allowed to see. */
 agentsRouter.get('/:id', async (req, res) => {
   const agent = await getStore().getAgent(req.params.id);
-  if (!agent) return res.status(404).json({ error: 'agent_not_found' });
+  if (!agent || !callerMayAccess(res.locals.caller, agent)) {
+    return res.status(accessDenialStatus(res.locals.caller)).json({ error: 'agent_not_found' });
+  }
   return res.json(publicAgent(agent));
 });
 
-/** PATCH /agents/:id/policy — update policy. Requires human authorization. */
-agentsRouter.patch('/:id/policy', humanAuth, async (req, res) => {
+/** PATCH /agents/:id/policy — operators only, human-authorized, validated. */
+agentsRouter.patch('/:id/policy', requireOrg, humanAuth, async (req, res) => {
   const agent = await getStore().getAgent(req.params.id);
-  if (!agent) return res.status(404).json({ error: 'agent_not_found' });
+  if (!agent || !callerMayAccess(res.locals.caller, agent)) {
+    return res.status(404).json({ error: 'agent_not_found' });
+  }
 
-  const updatable = [
-    'daily_limit',
-    'hard_limit_per_tx',
-    'soft_limit_per_tx',
-    'allowed_categories',
-    'velocity_max_tx',
-    'velocity_window_sec',
-  ] as const;
+  const updatable = ['allowed_categories', ...NUMERIC_POLICY_FIELDS] as const;
   const body = req.body ?? {};
+  for (const key of updatable) {
+    if (key in body) {
+      const err = validatePolicyField(key, body[key]);
+      if (err) return res.status(400).json({ error: err });
+    }
+  }
   const target = agent.policy as unknown as Record<string, unknown>;
   for (const key of updatable) {
     if (key in body) target[key] = body[key];
@@ -96,21 +131,22 @@ agentsRouter.patch('/:id/policy', humanAuth, async (req, res) => {
   return res.json(publicAgent(agent));
 });
 
-// Kill switch. Both directions require human authorization — an agent must not
-// be able to lift its own freeze (the freeze is "pending human review").
-agentsRouter.post('/:id/freeze', humanAuth, (req, res) => setFrozen(req.params.id, true, res));
-agentsRouter.post('/:id/unfreeze', humanAuth, (req, res) => setFrozen(req.params.id, false, res));
+// Kill switch — operators only, human-authorized. An agent cannot lift its own freeze.
+agentsRouter.post('/:id/freeze', requireOrg, humanAuth, (req, res) => setFrozen(req.params.id, true, res));
+agentsRouter.post('/:id/unfreeze', requireOrg, humanAuth, (req, res) => setFrozen(req.params.id, false, res));
 
-async function setFrozen(id: string, frozen: boolean, res: import('express').Response) {
+async function setFrozen(id: string, frozen: boolean, res: Response) {
   const agent = await getStore().getAgent(id);
-  if (!agent) return res.status(404).json({ error: 'agent_not_found' });
+  if (!agent || !callerMayAccess(res.locals.caller, agent)) {
+    return res.status(404).json({ error: 'agent_not_found' });
+  }
   agent.frozen = frozen;
   await getStore().updateAgent(agent);
   return res.json({ agent_id: agent.agent_id, frozen: agent.frozen });
 }
 
-/** Strip the wallet seed before returning an agent over the API. */
+/** Strip secrets (wallet seed, token hash) before returning an agent over the API. */
 function publicAgent(a: Agent) {
-  const { wallet_seed, ...safe } = a;
+  const { wallet_seed, agent_token_hash, ...safe } = a;
   return safe;
 }

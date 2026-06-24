@@ -10,7 +10,9 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc --noEmit",
     "demo": "tsx scripts/demo.ts",
-    "test:store": "tsx scripts/test-store.ts"
+    "test:store": "tsx scripts/test-store.ts",
+    "test:api": "tsx scripts/test-api.ts",
+    "test": "npm run test:store && npm run test:api"
   },
   "dependencies": {
     "cors": "^2.8.5",

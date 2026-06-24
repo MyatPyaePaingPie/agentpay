@@ -13,10 +13,12 @@ export interface Policy {
 /** An agent is a distinct economic actor with its own wallet and policy. */
 export interface Agent {
   agent_id: string;
+  org_id: string;               // owning tenant (resolved from the caller's API key)
   name: string;
   wallet_address: string;       // XRPL classic address — the agent's identity
   wallet_seed?: string;         // POC ONLY: kept in store, never returned by the API
   wallet_funded: boolean;       // funded on the testnet → can sign its own audit entries
+  agent_token_hash: string;     // sha256 of the agent's scoped token (for /pay); raw token shown once
   policy_id: string;
   policy: Policy;
   frozen: boolean;              // kill switch / velocity freeze
@@ -36,8 +38,11 @@ export interface Transaction {
   decision: Decision;
   reason?: string;              // decline reason or escalation note
   escalated: boolean;
+  idempotency_key?: string;     // dedupes client retries within an agent
   tx_hash?: string;             // XRPL on-chain audit hash (approved only)
-  ledger: 'xrpl-testnet' | 'simulated' | 'none';
+  // 'pending' = approved + reserved, on-chain write in flight; resolves to
+  // 'xrpl-testnet' (confirmed) or 'simulated' (audit could not be written).
+  ledger: 'pending' | 'xrpl-testnet' | 'simulated' | 'none';
   audit_signer?: 'agent' | 'platform' | 'none'; // who signed the on-chain entry
   timestamp: string;
 }

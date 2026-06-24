@@ -1,8 +1,19 @@
-import { Agent, Transaction } from '../types';
+import { Agent } from '../types';
 
 export interface PolicyRequest {
   amount: number;
   category: string;
+}
+
+/**
+ * Pre-aggregated spend context, computed atomically inside the spend lock so the
+ * decision can never race a concurrent approval. `approvedTodaySum` and
+ * `recentApprovedCount` include in-flight reservations (approved rows not yet
+ * confirmed on-chain), so reserved spend counts against the limit immediately.
+ */
+export interface SpendContext {
+  approvedTodaySum: number;
+  recentApprovedCount: number;
 }
 
 export interface PolicyResult {
@@ -11,22 +22,26 @@ export interface PolicyResult {
   escalated: boolean;
 }
 
-function startOfUtcDay(now: Date): number {
+export function startOfUtcDay(now: Date): number {
   return Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
 }
 
+export function velocityWindowStart(now: Date, windowSec: number): number {
+  return now.getTime() - windowSec * 1000;
+}
+
 /**
- * Pure policy evaluation — the cage every agent operates inside.
+ * Pure policy evaluation — the cage every agent operates inside. Takes
+ * pre-aggregated context (not raw history) so it stays O(1) and so the caller
+ * can compute those aggregates under a lock for race-free enforcement.
  *
  * Checks run in order of severity so the returned reason is the most
- * fundamental violation. The agent never bypasses this; it cannot self-modify
- * the policy (that requires a separate human-authorized PATCH).
+ * fundamental violation.
  */
 export function evaluate(
   agent: Agent,
   req: PolicyRequest,
-  history: Transaction[],
-  now: Date,
+  ctx: SpendContext,
 ): PolicyResult {
   const p = agent.policy;
 
@@ -35,8 +50,15 @@ export function evaluate(
     return { decision: 'declined', reason: 'wallet_frozen', escalated: false };
   }
 
-  if (!(req.amount > 0) || !Number.isFinite(req.amount)) {
+  // Amount must be a positive, finite number. Guards against NaN/strings that
+  // could slip past a corrupted policy comparison.
+  if (typeof req.amount !== 'number' || !Number.isFinite(req.amount) || req.amount <= 0) {
     return { decision: 'declined', reason: 'invalid_amount', escalated: false };
+  }
+
+  // Policy limits must themselves be valid numbers (defends against a bad PATCH).
+  if (!Number.isFinite(p.hard_limit_per_tx) || !Number.isFinite(p.daily_limit)) {
+    return { decision: 'declined', reason: 'policy_misconfigured', escalated: false };
   }
 
   // Category lock — spend only in pre-approved categories.
@@ -49,22 +71,14 @@ export function evaluate(
     return { decision: 'declined', reason: 'hard_limit_per_tx_exceeded', escalated: false };
   }
 
-  // Daily limit — sum of today's approved spend plus this request.
-  const dayStart = startOfUtcDay(now);
-  const approvedToday = history
-    .filter((t) => t.decision === 'approved' && Date.parse(t.timestamp) >= dayStart)
-    .reduce((sum, t) => sum + t.amount, 0);
-  if (approvedToday + req.amount > p.daily_limit) {
+  // Daily limit — reserved + confirmed spend today, plus this request.
+  if (ctx.approvedTodaySum + req.amount > p.daily_limit) {
     return { decision: 'declined', reason: 'daily_limit_exceeded', escalated: false };
   }
 
-  // Velocity control — anomalous transaction rate is itself a red flag.
+  // Velocity control — anomalous approved-transaction rate is itself a red flag.
   if (p.velocity_max_tx && p.velocity_window_sec) {
-    const windowStart = now.getTime() - p.velocity_window_sec * 1000;
-    const recent = history.filter(
-      (t) => t.decision === 'approved' && Date.parse(t.timestamp) >= windowStart,
-    ).length;
-    if (recent + 1 > p.velocity_max_tx) {
+    if (ctx.recentApprovedCount + 1 > p.velocity_max_tx) {
       return { decision: 'declined', reason: 'velocity_exceeded', escalated: false };
     }
   }

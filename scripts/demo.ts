@@ -56,8 +56,8 @@ async function main() {
   step('8. Spend history (with on-chain explorer links)');
   console.log(await call('GET', `/agents/${id}/transactions`));
 
-  step('9. Freeze wallet (kill switch)');
-  console.log(await call('POST', `/agents/${id}/freeze`));
+  step('9. Freeze wallet (kill switch — requires human authorization)');
+  console.log(await call('POST', `/agents/${id}/freeze`, undefined, { 'x-human-auth': config.humanAuthToken }));
 
   step('10. Pay $5 compute while frozen — DECLINED (wallet_frozen)');
   console.log(await call('POST', `/agents/${id}/pay`, { vendor: 'openai.com', amount: 5, category: 'compute' }));

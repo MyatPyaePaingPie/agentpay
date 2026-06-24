@@ -2,78 +2,76 @@ import { Router } from 'express';
 import { randomUUID } from 'node:crypto';
 import { getStore } from '../store';
 import { ledger } from '../xrpl/ledger';
-import { evaluate } from '../policy/engine';
+import { callerMayAccess, accessDenialStatus } from '../middleware/auth';
 import { config } from '../config';
 import { Transaction } from '../types';
 
 export const paymentsRouter = Router();
 
+function explorerFor(hash?: string): string | undefined {
+  return hash ? `${config.xrpl.explorerTxBase}${hash}` : undefined;
+}
+
 /**
  * POST /agents/:id/pay — request a payment.
- * Runs policy on every request. Approved → logged on-chain. Declined → reason
- * returned and nothing moves.
+ *
+ * 1. Atomically reserve (or decline) under a per-agent lock — the limit decision
+ *    and the reservation commit together, so concurrent requests can't both pass.
+ * 2. Only then make the slow on-chain audit call, OUTSIDE the lock.
+ * 3. Write the audit result back onto the reserved row.
  */
 paymentsRouter.post('/:id/pay', async (req, res) => {
   const store = getStore();
   const agent = await store.getAgent(req.params.id);
-  if (!agent) return res.status(404).json({ error: 'agent_not_found' });
+  if (!agent || !callerMayAccess(res.locals.caller, agent)) {
+    return res.status(accessDenialStatus(res.locals.caller)).json({ error: 'agent_not_found' });
+  }
 
   const { vendor, amount, category, task_context } = req.body ?? {};
   if (!vendor || typeof amount !== 'number' || !category) {
     return res.status(400).json({ error: 'vendor_amount_category_required' });
   }
+  const idempotencyKey = req.header('idempotency-key') || undefined;
 
-  const now = new Date();
-  const history = await store.listTransactions(agent.agent_id);
-  const result = evaluate(agent, { amount, category }, history, now);
-
-  // Velocity breach auto-freezes the wallet pending human review (per safety model).
-  if (result.reason === 'velocity_exceeded' && !agent.frozen) {
-    agent.frozen = true;
-    await store.updateAgent(agent);
-  }
-
-  let tx_hash: string | undefined;
-  let ledgerKind: Transaction['ledger'] = 'none';
-  let auditSigner: Transaction['audit_signer'] = 'none';
-  if (result.decision === 'approved') {
-    const rec = await ledger.record(
-      { address: agent.wallet_address, seed: agent.wallet_seed, funded: agent.wallet_funded },
-      { agent_id: agent.agent_id, vendor, amount, category, task_context },
-    );
-    tx_hash = rec.tx_hash;
-    ledgerKind = rec.ledger;
-    auditSigner = rec.signer;
-  }
-
-  const tx: Transaction = {
+  const reservation = await store.reserveSpend({
+    agentId: agent.agent_id,
     tx_id: `tx_${randomUUID().slice(0, 8)}`,
-    agent_id: agent.agent_id,
     vendor,
     amount,
     category,
     task_context,
-    decision: result.decision,
-    reason: result.reason,
-    escalated: result.escalated,
-    tx_hash,
-    ledger: ledgerKind,
-    audit_signer: auditSigner,
-    timestamp: now.toISOString(),
-  };
-  await store.addTransaction(tx);
+    idempotencyKey,
+    now: new Date(),
+  });
 
-  // A decline is a valid policy outcome, not a transport error → still HTTP 200.
+  let tx: Transaction = reservation.tx;
+
+  // Approved + freshly reserved → write the audit entry, then persist the result.
+  if (reservation.decision === 'approved' && !reservation.replayed) {
+    const rec = await ledger.record(
+      { address: agent.wallet_address, seed: agent.wallet_seed, funded: agent.wallet_funded },
+      { agent_id: agent.agent_id, vendor, amount, category, task_context },
+    );
+    await store.finalizeAudit(tx.tx_id, {
+      ledger: rec.ledger,
+      tx_hash: rec.tx_hash,
+      audit_signer: rec.signer,
+    });
+    tx = { ...tx, ledger: rec.ledger, tx_hash: rec.tx_hash, audit_signer: rec.signer };
+  }
+
+  const frozen = reservation.froze ? true : agent.frozen;
   return res.status(200).json({
-    status: result.decision,
-    reason: result.reason,
-    escalated: result.escalated,
+    status: tx.decision,
+    reason: tx.reason,
+    escalated: tx.escalated,
+    replayed: reservation.replayed,
     tx_id: tx.tx_id,
-    tx_hash,
-    ledger: ledgerKind,
-    audit_signer: auditSigner,
-    explorer: tx_hash ? `${config.xrpl.explorerTxBase}${tx_hash}` : undefined,
-    frozen: agent.frozen,
+    tx_hash: tx.tx_hash,
+    ledger: tx.ledger,
+    audit_signer: tx.audit_signer,
+    explorer: explorerFor(tx.tx_hash),
+    frozen,
   });
 });
 
@@ -81,11 +79,13 @@ paymentsRouter.post('/:id/pay', async (req, res) => {
 paymentsRouter.get('/:id/transactions', async (req, res) => {
   const store = getStore();
   const agent = await store.getAgent(req.params.id);
-  if (!agent) return res.status(404).json({ error: 'agent_not_found' });
+  if (!agent || !callerMayAccess(res.locals.caller, agent)) {
+    return res.status(accessDenialStatus(res.locals.caller)).json({ error: 'agent_not_found' });
+  }
 
   const txs = (await store.listTransactions(agent.agent_id)).map((t) => ({
     ...t,
-    explorer: t.tx_hash ? `${config.xrpl.explorerTxBase}${t.tx_hash}` : undefined,
+    explorer: explorerFor(t.tx_hash),
   }));
   return res.json(txs);
 });

@@ -4,10 +4,29 @@ import 'dotenv/config';
 const DEFAULT_API_KEY = 'demo-key';
 const DEFAULT_HUMAN_AUTH = 'human-override';
 
+/**
+ * Map of organization API key -> org id. One org by default; add more via
+ * API_KEYS_JSON (a JSON object of { "<key>": "<org_id>" }). Each key authorizes
+ * an operator over only its own org's agents.
+ */
+function loadApiKeys(): Record<string, string> {
+  const map: Record<string, string> = {};
+  map[process.env.API_KEY ?? DEFAULT_API_KEY] = process.env.ORG_ID ?? 'org_demo';
+  if (process.env.API_KEYS_JSON) {
+    try {
+      Object.assign(map, JSON.parse(process.env.API_KEYS_JSON) as Record<string, string>);
+    } catch {
+      throw new Error('API_KEYS_JSON is not valid JSON');
+    }
+  }
+  return map;
+}
+
 /** Central runtime configuration, resolved once from environment. */
 export const config = {
   port: Number(process.env.PORT ?? 4000),
   apiKey: process.env.API_KEY ?? DEFAULT_API_KEY,
+  apiKeys: loadApiKeys(),
   humanAuthToken: process.env.HUMAN_AUTH_TOKEN ?? DEFAULT_HUMAN_AUTH,
   // CORS origin for the dashboard. '*' is fine for the POC.
   corsOrigin: process.env.CORS_ORIGIN ?? '*',

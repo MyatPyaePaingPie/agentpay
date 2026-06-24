@@ -1,7 +1,7 @@
 import express from 'express';
 import cors from 'cors';
 import { config } from './config';
-import { apiKeyAuth } from './middleware/auth';
+import { authenticate } from './middleware/auth';
 import { notFound, errorHandler } from './middleware/error';
 import { agentsRouter } from './routes/agents';
 import { paymentsRouter } from './routes/payments';
@@ -13,9 +13,9 @@ export function createApp() {
 
   app.get('/health', (_req, res) => res.json({ ok: true, service: 'agentpay' }));
 
-  // Every agent + payment route requires an organization API key.
-  app.use('/agents', apiKeyAuth, agentsRouter);
-  app.use('/agents', apiKeyAuth, paymentsRouter);
+  // Every agent + payment route authenticates the caller (org key or agent token).
+  app.use('/agents', authenticate, agentsRouter);
+  app.use('/agents', authenticate, paymentsRouter);
 
   app.use(notFound);
   app.use(errorHandler);
