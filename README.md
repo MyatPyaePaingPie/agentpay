@@ -28,41 +28,49 @@ npm run dev                   # terminal 1 — starts server on :4000
 npm run demo                  # terminal 2 — runs the full 10-step flow
 ```
 
-`npm run typecheck` runs the TypeScript compiler with no emit.
+`npm run typecheck` runs the compiler with no emit. `npm test` runs the store
+contract + concurrency tests and the HTTP security suite (no network needed).
 
 ---
 
 ## API
 
-All `/agents*` routes require the header `x-api-key: <API_KEY>` (default `demo-key`).
+Two credentials authenticate `/agents*` routes:
+- **Operator** — `x-api-key: <API_KEY>` (maps to an org; manages only its own agents).
+- **Agent** — `x-agent-token: <token>` (scoped to a single agent; can pay/read itself only).
 
-| Method | Path | Purpose |
-|---|---|---|
-| `POST` | `/agents` | Provision an agent — creates an XRPL identity wallet + policy |
-| `GET` | `/agents` | List agents |
-| `GET` | `/agents/:id` | Get one agent (wallet seed never returned) |
-| `POST` | `/agents/:id/pay` | Request a payment → policy check → approve/decline |
-| `GET` | `/agents/:id/transactions` | Per-agent spend history with on-chain tx hashes |
-| `PATCH` | `/agents/:id/policy` | Update policy — **requires** `x-human-auth` header |
-| `POST` | `/agents/:id/freeze` · `/unfreeze` | Kill switch |
+Policy changes and the kill switch additionally require `x-human-auth: <HUMAN_AUTH_TOKEN>`.
+
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| `POST` | `/agents` | operator | Provision an agent — funded XRPL wallet + scoped token + policy |
+| `GET` | `/agents` | operator | List agents in your org |
+| `GET` | `/agents/:id` | owner | Get one agent (seed + token hash never returned) |
+| `POST` | `/agents/:id/pay` | owner or agent | Request a payment → policy check → approve/decline |
+| `GET` | `/agents/:id/transactions` | owner or agent | Per-agent spend history |
+| `PATCH` | `/agents/:id/policy` | operator + **human** | Update policy (validated) |
+| `POST` | `/agents/:id/freeze` · `/unfreeze` | operator + **human** | Kill switch |
 
 ### Provision
 
 ```http
-POST /agents
+POST /agents          (x-api-key)
 { "name": "research-agent-01", "daily_limit": 50, "hard_limit_per_tx": 20,
   "soft_limit_per_tx": 15, "allowed_categories": ["data", "compute"],
   "velocity_max_tx": 8, "velocity_window_sec": 60 }
-→ 201 { agent_id, wallet_address, policy_id, explorer }
+→ 201 { agent_id, wallet_address, wallet_funded, policy_id, agent_token, explorer }
 ```
+
+`agent_token` is shown **once** — hand it to the agent runtime; never share the org key.
 
 ### Request a payment
 
 ```http
-POST /agents/{agent_id}/pay
+POST /agents/{agent_id}/pay     (x-api-key owner, or x-agent-token)
+Idempotency-Key: <optional, dedupes retries>
 { "vendor": "openai.com", "amount": 12.00, "category": "compute",
   "task_context": "research-task-447" }
-→ 200 { status: "approved", tx_hash, ledger, explorer }
+→ 200 { status: "approved", tx_hash, ledger, audit_signer, explorer }
    or  { status: "declined", reason: "daily_limit_exceeded" }
 ```
 
@@ -79,9 +87,16 @@ POST /agents/{agent_id}/pay
 | Velocity control | `velocity_exceeded` → **auto-freezes** the wallet |
 | Kill switch | `wallet_frozen` while frozen |
 
-The agent cannot change its own policy: `PATCH /policy` requires a human
-authorization token. The policy engine (`src/policy/engine.ts`) is a pure
-function — trivially unit-testable.
+The agent cannot change its own policy or lift its own freeze: `PATCH /policy`,
+`/freeze` and `/unfreeze` all require the human-auth token. The policy engine
+(`src/policy/engine.ts`) is a pure function over pre-aggregated context.
+
+**Race-free enforcement.** The limit check and the spend reservation commit
+together under a per-agent lock (`Store.reserveSpend`) — an in-memory mutex, and
+on Postgres a transaction with `pg_advisory_xact_lock`, so concurrent requests
+(even across multiple app instances) cannot both pass a limit. The slow on-chain
+audit call happens *after* the lock; an `Idempotency-Key` header dedupes retries.
+See `npm test` (`scripts/test-store.ts` + `scripts/test-api.ts`).
 
 ---
 
@@ -140,21 +155,29 @@ record so the API never fails.
 
 ## POC scope & honest limits
 
-**In scope:** provisioning, policy engine, payment flow, on-chain audit, freeze.
+**In scope:** provisioning, per-agent identity + ownership, race-free policy
+enforcement, payment flow, on-chain audit, idempotency, freeze.
 
 **Deliberately NOT in this POC** (matches the product plan):
 - Real money movement — XRPL testnet only, no fiat settlement.
-- Multi-tenant auth — a single shared API key, not per-org key management.
-- ⚠️ **Security:** agent wallet seeds are generated and stored (in memory or the
-  `agents` table) for the POC. They are never returned by the API, but a real
-  deployment must hold keys in a KMS/HSM, not in the app or its database.
+- Money is a JS float (`double precision`), not integer minor units — fine for a
+  testnet POC, must change before real money.
+- Durable store is opt-in — the default is in-memory (state clears on restart);
+  set `DATABASE_URL` for Postgres.
+- On-chain memos carry vendor/task context in clear text — before mainnet, put
+  only a hash on-chain and keep PII off the public ledger.
+- ⚠️ **Security:** agent wallet seeds and policy keys live in the app/DB for the
+  POC. A real deployment must hold keys in a KMS/HSM. The advisory-lock spend
+  path is verified against PGlite + the in-memory mutex; the *cross-connection*
+  guarantee needs a real multi-connection Postgres (Docker) to exercise fully.
 
 ---
 
 ## Next steps
 
-1. **Revenue-agent primitives (Phase 2)** — capital envelopes, P&L tracking, risk
-   parameters (max drawdown, position size, stop-loss).
-2. **Per-org key management** — real multi-tenant API keys + rate limits.
+1. **Tier 3 hardening** — integer minor-unit money; hash-only on-chain (PII off
+   ledger); make audit failure first-class (queue + reconcile, don't silently
+   mark `simulated`); durable store by default.
+2. **Revenue-agent primitives (Phase 2)** — capital envelopes, P&L, drawdown.
 3. **KMS-backed signing** — move agent keys out of process/DB into a KMS/HSM.
 4. **Fiat rail** — Stripe test-mode settlement alongside the XRPL audit trail.
