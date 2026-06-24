@@ -96,10 +96,10 @@ agentsRouter.patch('/:id/policy', humanAuth, async (req, res) => {
   return res.json(publicAgent(agent));
 });
 
-/** POST /agents/:id/freeze — kill switch. */
-agentsRouter.post('/:id/freeze', (req, res) => setFrozen(req.params.id, true, res));
-/** POST /agents/:id/unfreeze — re-enable after human review. */
-agentsRouter.post('/:id/unfreeze', (req, res) => setFrozen(req.params.id, false, res));
+// Kill switch. Both directions require human authorization — an agent must not
+// be able to lift its own freeze (the freeze is "pending human review").
+agentsRouter.post('/:id/freeze', humanAuth, (req, res) => setFrozen(req.params.id, true, res));
+agentsRouter.post('/:id/unfreeze', humanAuth, (req, res) => setFrozen(req.params.id, false, res));
 
 async function setFrozen(id: string, frozen: boolean, res: import('express').Response) {
   const agent = await getStore().getAgent(id);

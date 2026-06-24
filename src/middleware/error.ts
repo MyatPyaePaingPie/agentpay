@@ -5,6 +5,9 @@ export function notFound(_req: Request, res: Response) {
 }
 
 export function errorHandler(err: { status?: number; message?: string }, _req: Request, res: Response, _next: NextFunction) {
-  console.error('[error]', err);
-  res.status(err.status ?? 500).json({ error: err.message ?? 'internal_error' });
+  const status = err.status ?? 500;
+  console.error('[error]', err); // full detail server-side only
+  // Never leak internal error detail to clients on 5xx; client errors may carry a safe message.
+  const body = status >= 500 ? { error: 'internal_error' } : { error: err.message ?? 'error' };
+  res.status(status).json(body);
 }

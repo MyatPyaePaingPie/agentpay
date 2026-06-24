@@ -1,15 +1,16 @@
 import { createApp } from './app';
-import { config } from './config';
+import { config, assertSecretsOk } from './config';
 import { ledger } from './xrpl/ledger';
 import { initStore, getStore } from './store';
 
 async function main() {
+  assertSecretsOk(); // refuse to boot in prod with default/missing secrets
   await initStore();
   await ledger.connect();
   const app = createApp();
   const server = app.listen(config.port, () => {
     console.log(`[agentpay] listening on http://localhost:${config.port}`);
-    console.log(`[agentpay] api key: "${config.apiKey}"  (send as x-api-key header)`);
+    // Never log credentials. (Set API_KEY/HUMAN_AUTH_TOKEN via env.)
   });
 
   const shutdown = async () => {
