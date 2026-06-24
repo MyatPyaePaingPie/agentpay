@@ -27,6 +27,7 @@ export interface ReserveSpendResult {
 export interface AuditUpdate {
   ledger: Transaction['ledger'];
   tx_hash?: string;
+  audit_hash?: string;
   audit_signer?: Transaction['audit_signer'];
 }
 
@@ -181,6 +182,7 @@ export class InMemoryStore implements Store {
       if (tx) {
         tx.ledger = update.ledger;
         tx.tx_hash = update.tx_hash;
+        tx.audit_hash = update.audit_hash;
         tx.audit_signer = update.audit_signer;
         return;
       }

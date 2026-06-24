@@ -5,11 +5,17 @@ import { ledger } from '../xrpl/ledger';
 import { callerMayAccess, accessDenialStatus } from '../middleware/auth';
 import { config } from '../config';
 import { Transaction } from '../types';
+import { parseAmountToCents, toMajor } from '../util/money';
 
 export const paymentsRouter = Router();
 
 function explorerFor(hash?: string): string | undefined {
   return hash ? `${config.xrpl.explorerTxBase}${hash}` : undefined;
+}
+
+/** Serialize a stored transaction (cents internally) to the public shape (dollars). */
+function serializeTx(t: Transaction) {
+  return { ...t, amount: toMajor(t.amount), explorer: explorerFor(t.tx_hash) };
 }
 
 /**
@@ -31,13 +37,17 @@ paymentsRouter.post('/:id/pay', async (req, res) => {
   if (!vendor || typeof amount !== 'number' || !category) {
     return res.status(400).json({ error: 'vendor_amount_category_required' });
   }
+  const amountCents = parseAmountToCents(amount);
+  if (amountCents === null) {
+    return res.status(400).json({ error: 'invalid_amount' });
+  }
   const idempotencyKey = req.header('idempotency-key') || undefined;
 
   const reservation = await store.reserveSpend({
     agentId: agent.agent_id,
     tx_id: `tx_${randomUUID().slice(0, 8)}`,
     vendor,
-    amount,
+    amount: amountCents,
     category,
     task_context,
     idempotencyKey,
@@ -46,18 +56,27 @@ paymentsRouter.post('/:id/pay', async (req, res) => {
 
   let tx: Transaction = reservation.tx;
 
-  // Approved + freshly reserved → write the audit entry, then persist the result.
+  // Approved + freshly reserved → write the audit entry (hash on-chain), then persist.
   if (reservation.decision === 'approved' && !reservation.replayed) {
     const rec = await ledger.record(
       { address: agent.wallet_address, seed: agent.wallet_seed, funded: agent.wallet_funded },
-      { agent_id: agent.agent_id, vendor, amount, category, task_context },
+      {
+        tx_id: tx.tx_id,
+        agent_id: agent.agent_id,
+        vendor,
+        amount: amountCents,
+        category,
+        task_context,
+        timestamp: tx.timestamp,
+      },
     );
     await store.finalizeAudit(tx.tx_id, {
       ledger: rec.ledger,
       tx_hash: rec.tx_hash,
+      audit_hash: rec.audit_hash,
       audit_signer: rec.signer,
     });
-    tx = { ...tx, ledger: rec.ledger, tx_hash: rec.tx_hash, audit_signer: rec.signer };
+    tx = { ...tx, ledger: rec.ledger, tx_hash: rec.tx_hash, audit_hash: rec.audit_hash, audit_signer: rec.signer };
   }
 
   const frozen = reservation.froze ? true : agent.frozen;
@@ -68,6 +87,7 @@ paymentsRouter.post('/:id/pay', async (req, res) => {
     replayed: reservation.replayed,
     tx_id: tx.tx_id,
     tx_hash: tx.tx_hash,
+    audit_hash: tx.audit_hash,
     ledger: tx.ledger,
     audit_signer: tx.audit_signer,
     explorer: explorerFor(tx.tx_hash),
@@ -83,9 +103,6 @@ paymentsRouter.get('/:id/transactions', async (req, res) => {
     return res.status(accessDenialStatus(res.locals.caller)).json({ error: 'agent_not_found' });
   }
 
-  const txs = (await store.listTransactions(agent.agent_id)).map((t) => ({
-    ...t,
-    explorer: explorerFor(t.tx_hash),
-  }));
+  const txs = (await store.listTransactions(agent.agent_id)).map(serializeTx);
   return res.json(txs);
 });

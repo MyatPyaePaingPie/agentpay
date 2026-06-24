@@ -1,18 +1,30 @@
+import { createHash } from 'node:crypto';
 import { Client, Wallet, Payment, convertStringToHex } from 'xrpl';
 import { config } from '../config';
 
 export interface AuditRecord {
+  tx_id: string;
   agent_id: string;
   vendor: string;
   amount: number;
   category: string;
   task_context?: string;
+  timestamp: string;
 }
 
 export interface LedgerResult {
   tx_hash?: string;
-  ledger: 'xrpl-testnet' | 'simulated' | 'none';
+  audit_hash: string;           // sha256 of the record — the only thing put on-chain
+  ledger: 'xrpl-testnet' | 'simulated' | 'failed' | 'none';
   signer: 'agent' | 'platform' | 'none';
+}
+
+/** Canonical, stable hash of an audit record — the on-chain fingerprint. */
+export function auditHash(rec: AuditRecord): string {
+  const canonical = JSON.stringify([
+    rec.tx_id, rec.agent_id, rec.vendor, rec.amount, rec.category, rec.task_context ?? '', rec.timestamp,
+  ]);
+  return createHash('sha256').update(canonical).digest('hex');
 }
 
 export interface ProvisionedWallet {
@@ -94,32 +106,45 @@ class XrplLedger {
     return { address: wallet.address, seed: wallet.seed!, funded };
   }
 
-  /** Write one immutable on-chain audit record, signed by the agent when possible. */
+  /**
+   * Write one audit record on-chain. Only a sha256 HASH of the record goes into
+   * the memo — vendor/task context (potential PII) stay off the public ledger.
+   * The full record lives in our database; anyone can later recompute the hash
+   * to prove it matches the immutable on-chain fingerprint.
+   *
+   * Audit failure is first-class: 'simulated' means XRPL was intentionally off;
+   * 'failed' means we tried and couldn't, so the row is flagged for reconciliation
+   * rather than silently looking confirmed.
+   */
   async record(signer: Signer, rec: AuditRecord): Promise<LedgerResult> {
-    if (!config.xrpl.enabled || !this.ready || !this.client || !this.sink) {
-      return { ledger: 'simulated', signer: 'none' };
+    const hash = auditHash(rec);
+    if (!config.xrpl.enabled) {
+      return { audit_hash: hash, ledger: 'simulated', signer: 'none' };
+    }
+    if (!this.ready || !this.client || !this.sink) {
+      return { audit_hash: hash, ledger: 'failed', signer: 'none' };
     }
 
     const useAgent = signer.funded && !!signer.seed;
     const wallet = useAgent ? Wallet.fromSeed(signer.seed!) : this.platform;
-    if (!wallet) return { ledger: 'simulated', signer: 'none' };
+    if (!wallet) return { audit_hash: hash, ledger: 'failed', signer: 'none' };
 
     try {
       const payment: Payment = {
         TransactionType: 'Payment',
         Account: wallet.address,
         Destination: this.sink.address,
-        Amount: '1', // 1 drop — the record is the memo, not the value
-        Memos: [{ Memo: { MemoData: convertStringToHex(JSON.stringify(rec)) } }],
+        Amount: '1', // 1 drop — the record is the memo hash, not the value
+        Memos: [{ Memo: { MemoData: convertStringToHex(`agentpay:v1:${hash}`) } }],
       };
       const prepared = await this.client.autofill(payment);
       const signed = wallet.sign(prepared);
       const res = await this.client.submitAndWait(signed.tx_blob);
-      const hash = (res.result as { hash?: string }).hash ?? signed.hash;
-      return { tx_hash: hash, ledger: 'xrpl-testnet', signer: useAgent ? 'agent' : 'platform' };
+      const txHash = (res.result as { hash?: string }).hash ?? signed.hash;
+      return { tx_hash: txHash, audit_hash: hash, ledger: 'xrpl-testnet', signer: useAgent ? 'agent' : 'platform' };
     } catch (err) {
-      console.warn('[xrpl] record failed, simulating:', (err as Error).message);
-      return { ledger: 'simulated', signer: 'none' };
+      console.warn('[xrpl] record failed (flagged for reconciliation):', (err as Error).message);
+      return { audit_hash: hash, ledger: 'failed', signer: 'none' };
     }
   }
 

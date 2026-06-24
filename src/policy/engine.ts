@@ -1,18 +1,20 @@
 import { Agent } from '../types';
+import { toCents } from '../util/money';
 
 export interface PolicyRequest {
-  amount: number;
+  amount: number; // integer cents
   category: string;
 }
 
 /**
- * Pre-aggregated spend context, computed atomically inside the spend lock so the
- * decision can never race a concurrent approval. `approvedTodaySum` and
- * `recentApprovedCount` include in-flight reservations (approved rows not yet
- * confirmed on-chain), so reserved spend counts against the limit immediately.
+ * Pre-aggregated spend context (all amounts in integer cents), computed
+ * atomically inside the spend lock so the decision can never race a concurrent
+ * approval. `approvedTodaySum` includes in-flight reservations (approved rows
+ * not yet confirmed on-chain), so reserved spend counts against the limit
+ * immediately.
  */
 export interface SpendContext {
-  approvedTodaySum: number;
+  approvedTodaySum: number;     // cents
   recentApprovedCount: number;
 }
 
@@ -50,9 +52,9 @@ export function evaluate(
     return { decision: 'declined', reason: 'wallet_frozen', escalated: false };
   }
 
-  // Amount must be a positive, finite number. Guards against NaN/strings that
-  // could slip past a corrupted policy comparison.
-  if (typeof req.amount !== 'number' || !Number.isFinite(req.amount) || req.amount <= 0) {
+  // Amount (cents) must be a positive integer. Guards against NaN/strings that
+  // could slip past a corrupted comparison.
+  if (!Number.isInteger(req.amount) || req.amount <= 0) {
     return { decision: 'declined', reason: 'invalid_amount', escalated: false };
   }
 
@@ -66,13 +68,13 @@ export function evaluate(
     return { decision: 'declined', reason: 'category_not_allowed', escalated: false };
   }
 
-  // Hard per-transaction ceiling.
-  if (req.amount > p.hard_limit_per_tx) {
+  // Hard per-transaction ceiling (compare in cents).
+  if (req.amount > toCents(p.hard_limit_per_tx)) {
     return { decision: 'declined', reason: 'hard_limit_per_tx_exceeded', escalated: false };
   }
 
   // Daily limit — reserved + confirmed spend today, plus this request.
-  if (ctx.approvedTodaySum + req.amount > p.daily_limit) {
+  if (ctx.approvedTodaySum + req.amount > toCents(p.daily_limit)) {
     return { decision: 'declined', reason: 'daily_limit_exceeded', escalated: false };
   }
 
@@ -84,7 +86,7 @@ export function evaluate(
   }
 
   // Soft limit — within hard limit but above threshold: proceed, but flag for review.
-  if (p.soft_limit_per_tx && req.amount > p.soft_limit_per_tx) {
+  if (p.soft_limit_per_tx && req.amount > toCents(p.soft_limit_per_tx)) {
     return { decision: 'approved', reason: 'soft_limit_exceeded_escalated', escalated: true };
   }
 

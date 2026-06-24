@@ -11,6 +11,7 @@ import type { AddressInfo } from 'node:net';
  */
 process.env.NODE_ENV = 'test';
 process.env.XRPL_ENABLED = 'false';
+process.env.AGENTPAY_STORE = 'memory'; // fast, no disk state for tests
 process.env.API_KEYS_JSON = JSON.stringify({ 'key-org1': 'org1', 'key-org2': 'org2' });
 const HUMAN = 'human-override';
 
@@ -101,6 +102,23 @@ async function main() {
   const i1 = await call('POST', `/agents/${idB}/pay`, { key: 'key-org1', idem: 'k1', body: { vendor: 'v', amount: 5, category: 'data' } });
   const i2 = await call('POST', `/agents/${idB}/pay`, { key: 'key-org1', idem: 'k1', body: { vendor: 'v', amount: 5, category: 'data' } });
   ok(i1.json.status === 'approved' && i2.json.replayed === true && i2.json.tx_id === i1.json.tx_id, 'idempotency-key dedupes a replay');
+
+  // Tier 3 — money & audit.
+  const hist = (await call('GET', `/agents/${idB}/transactions`, { key: 'key-org1' })).json as unknown as Array<Record<string, unknown>>;
+  ok(hist.find((t) => t.decision === 'approved')?.amount === 5, 'transactions serialize amount back to dollars');
+  ok((await call('POST', `/agents/${idB}/pay`, { key: 'key-org1', body: { vendor: 'v', amount: 1.234, category: 'data' } })).status === 400, 'sub-cent amount (1.234) → 400');
+  const ap = await call('POST', `/agents/${idB}/pay`, { key: 'key-org1', body: { vendor: 'v', amount: 1, category: 'data' } });
+  ok(typeof ap.json.audit_hash === 'string' && ap.json.ledger === 'simulated', 'approved payment carries audit_hash; XRPL-off → simulated (not failed)');
+
+  // Exact cents: three $0.10 must fit a $0.30 cap (a float sum would overshoot).
+  const fProv = await call('POST', '/agents', { key: 'key-org1', body: { name: 'F', daily_limit: 0.3, hard_limit_per_tx: 0.3, allowed_categories: ['compute'] } });
+  const idF = fProv.json.agent_id as string;
+  let fApproved = 0;
+  for (let i = 0; i < 4; i++) {
+    const r = await call('POST', `/agents/${idF}/pay`, { key: 'key-org1', body: { vendor: 'v', amount: 0.1, category: 'compute' } });
+    if (r.json.status === 'approved') fApproved++;
+  }
+  ok(fApproved === 3, `exact cents: three $0.10 fit a $0.30 cap, fourth declined (got ${fApproved})`);
 
   // Velocity: a burst approves at most velocity_max_tx, then freezes.
   const vProv = await call('POST', '/agents', { key: 'key-org1', body: { name: 'V', daily_limit: 1000, hard_limit_per_tx: 100, allowed_categories: ['compute'], velocity_max_tx: 3, velocity_window_sec: 60 } });

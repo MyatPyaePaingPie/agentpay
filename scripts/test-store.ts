@@ -1,7 +1,9 @@
 import { strict as assert } from 'node:assert';
+import { rm } from 'node:fs/promises';
 import { PGlite } from '@electric-sql/pglite';
 import { InMemoryStore } from '../src/store/store';
 import { SqlStore, Queryable } from '../src/store/sql';
+import { createPgliteStore } from '../src/store/pglite';
 import type { Store } from '../src/store/store';
 import type { Agent } from '../src/types';
 
@@ -80,8 +82,9 @@ async function runContract(name: string, store: Store): Promise<void> {
 /** The critical test: N concurrent over-limit spends → exactly one approval. */
 async function runConcurrency(name: string, store: Store): Promise<void> {
   await store.init();
-  // daily_limit 100, each tx 60 → at most ONE can be approved.
-  await store.createAgent(sampleAgent('race', { daily_limit: 100, hard_limit_per_tx: 100 }));
+  // Policy limits are dollars; reserveSpend amounts are cents. daily_limit $1 =
+  // 100c, each tx 60c → at most ONE of the concurrent reservations fits.
+  await store.createAgent(sampleAgent('race', { daily_limit: 1, hard_limit_per_tx: 1 }));
 
   const now = new Date('2026-06-23T02:00:00Z');
   const N = 8;
@@ -128,16 +131,40 @@ function pgliteQueryable(pg: PGlite): Queryable {
   return base;
 }
 
-async function main() {
-  console.log('Store contract + concurrency test\n');
+/** Durability: data written by the on-disk PGlite store survives a restart. */
+async function runPersistence(): Promise<void> {
+  const dir = './.agentpay-test-data';
+  await rm(dir, { recursive: true, force: true });
 
-  console.log('[1/2] InMemoryStore');
+  const s1 = createPgliteStore(dir);
+  await s1.init();
+  await s1.createAgent(sampleAgent('persist'));
+  await s1.reserveSpend({ agentId: 'persist', tx_id: 'pt1', vendor: 'v', amount: 500, category: 'compute', now: new Date('2026-06-23T03:00:00Z') });
+  await s1.close();
+
+  const s2 = createPgliteStore(dir); // reopen same dir = restart
+  await s2.init();
+  assert.ok(await s2.getAgent('persist'), 'persistence: agent survived restart');
+  assert.equal((await s2.listTransactions('persist')).length, 1, 'persistence: transaction survived restart');
+  await s2.close();
+
+  await rm(dir, { recursive: true, force: true });
+  console.log('  ✓ pglite persistence passed (survived restart)');
+}
+
+async function main() {
+  console.log('Store contract + concurrency + persistence test\n');
+
+  console.log('[1/3] InMemoryStore');
   await runContract('in-memory', new InMemoryStore());
   await runConcurrency('in-memory', new InMemoryStore());
 
-  console.log('[2/2] SqlStore (PGlite — embedded Postgres)');
+  console.log('[2/3] SqlStore (PGlite — embedded Postgres)');
   await runContract('sql/pglite', new SqlStore(pgliteQueryable(new PGlite()), async () => {}));
   await runConcurrency('sql/pglite', new SqlStore(pgliteQueryable(new PGlite()), async () => {}));
+
+  console.log('[3/3] PGlite on-disk durability');
+  await runPersistence();
 
   console.log('\nAll store tests passed.');
 }

@@ -43,7 +43,7 @@ CREATE TABLE IF NOT EXISTS transactions (
   tx_id           text PRIMARY KEY,
   agent_id        text NOT NULL REFERENCES agents(agent_id),
   vendor          text NOT NULL,
-  amount          double precision NOT NULL,
+  amount          bigint NOT NULL,            -- integer minor units (cents)
   category        text NOT NULL,
   task_context    text,
   decision        text NOT NULL,
@@ -51,6 +51,7 @@ CREATE TABLE IF NOT EXISTS transactions (
   escalated       boolean NOT NULL DEFAULT false,
   idempotency_key text,
   tx_hash         text,
+  audit_hash      text,
   ledger          text NOT NULL,
   audit_signer    text,
   timestamp       text NOT NULL
@@ -79,7 +80,7 @@ interface TxRow {
   tx_id: string;
   agent_id: string;
   vendor: string;
-  amount: number;
+  amount: number | string; // bigint comes back as a string from node-postgres
   category: string;
   task_context: string | null;
   decision: 'approved' | 'declined';
@@ -87,6 +88,7 @@ interface TxRow {
   escalated: boolean;
   idempotency_key: string | null;
   tx_hash: string | null;
+  audit_hash: string | null;
   ledger: Transaction['ledger'];
   audit_signer: Transaction['audit_signer'] | null;
   timestamp: string;
@@ -114,7 +116,7 @@ function toTx(r: TxRow): Transaction {
     tx_id: r.tx_id,
     agent_id: r.agent_id,
     vendor: r.vendor,
-    amount: r.amount,
+    amount: Number(r.amount), // bigint cents → number (exact within 2^53)
     category: r.category,
     task_context: r.task_context ?? undefined,
     decision: r.decision,
@@ -122,6 +124,7 @@ function toTx(r: TxRow): Transaction {
     escalated: r.escalated,
     idempotency_key: r.idempotency_key ?? undefined,
     tx_hash: r.tx_hash ?? undefined,
+    audit_hash: r.audit_hash ?? undefined,
     ledger: r.ledger,
     audit_signer: r.audit_signer ?? undefined,
     timestamp: r.timestamp,
@@ -269,8 +272,8 @@ export class SqlStore implements Store {
 
   async finalizeAudit(txId: string, update: AuditUpdate): Promise<void> {
     await this.db.query(
-      'UPDATE transactions SET ledger=$2, tx_hash=$3, audit_signer=$4 WHERE tx_id=$1',
-      [txId, update.ledger, update.tx_hash ?? null, update.audit_signer ?? null],
+      'UPDATE transactions SET ledger=$2, tx_hash=$3, audit_hash=$4, audit_signer=$5 WHERE tx_id=$1',
+      [txId, update.ledger, update.tx_hash ?? null, update.audit_hash ?? null, update.audit_signer ?? null],
     );
   }
 

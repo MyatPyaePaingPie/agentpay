@@ -32,17 +32,21 @@ export interface Transaction {
   tx_id: string;
   agent_id: string;
   vendor: string;
-  amount: number;
+  amount: number;               // INTERNAL: integer cents. Serialized to dollars at the API edge.
   category: Category;
   task_context?: string;
   decision: Decision;
   reason?: string;              // decline reason or escalation note
   escalated: boolean;
   idempotency_key?: string;     // dedupes client retries within an agent
-  tx_hash?: string;             // XRPL on-chain audit hash (approved only)
-  // 'pending' = approved + reserved, on-chain write in flight; resolves to
-  // 'xrpl-testnet' (confirmed) or 'simulated' (audit could not be written).
-  ledger: 'pending' | 'xrpl-testnet' | 'simulated' | 'none';
+  tx_hash?: string;             // XRPL transaction hash (approved + confirmed)
+  audit_hash?: string;          // sha256 of the audit record (what goes on-chain; PII stays off)
+  // 'pending'      = approved + reserved, on-chain write in flight
+  // 'xrpl-testnet' = confirmed on-chain
+  // 'simulated'    = XRPL intentionally disabled (dev/offline)
+  // 'failed'       = on-chain write attempted but failed → needs reconciliation
+  // 'none'         = declined (nothing written)
+  ledger: 'pending' | 'xrpl-testnet' | 'simulated' | 'failed' | 'none';
   audit_signer?: 'agent' | 'platform' | 'none'; // who signed the on-chain entry
   timestamp: string;
 }
