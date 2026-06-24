@@ -1,0 +1,21 @@
+# Local PostgreSQL for AgentPay. Run: docker compose up -d
+# Then set DATABASE_URL=postgres://agentpay:agentpay@localhost:5432/agentpay
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: agentpay
+      POSTGRES_PASSWORD: agentpay
+      POSTGRES_DB: agentpay
+    ports:
+      - "5432:5432"
+    volumes:
+      - agentpay_pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U agentpay"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+volumes:
+  agentpay_pg:

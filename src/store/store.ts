@@ -1,52 +1,60 @@
 import { Agent, Transaction } from '../types';
 
 /**
- * Storage abstraction. The POC ships an in-memory implementation so the demo
- * runs with zero external setup. A PostgreSQL adapter implements this same
- * interface for production without touching routes or the policy engine.
+ * Storage abstraction. Async so the same interface backs both the in-memory
+ * POC store and the PostgreSQL store (see ./sql.ts and ./postgres.ts). Routes
+ * and the policy engine depend only on this interface.
  */
 export interface Store {
-  createAgent(agent: Agent): Agent;
-  getAgent(id: string): Agent | undefined;
-  listAgents(): Agent[];
-  updateAgent(agent: Agent): Agent;
-  addTransaction(tx: Transaction): Transaction;
-  listTransactions(agentId: string): Transaction[];
+  init(): Promise<void>;
+  createAgent(agent: Agent): Promise<Agent>;
+  getAgent(id: string): Promise<Agent | undefined>;
+  listAgents(): Promise<Agent[]>;
+  updateAgent(agent: Agent): Promise<Agent>;
+  addTransaction(tx: Transaction): Promise<Transaction>;
+  listTransactions(agentId: string): Promise<Transaction[]>;
+  close(): Promise<void>;
 }
 
 export class InMemoryStore implements Store {
   private agents = new Map<string, Agent>();
   private txs = new Map<string, Transaction[]>();
 
-  createAgent(agent: Agent): Agent {
+  async init(): Promise<void> {
+    /* nothing to set up */
+  }
+
+  async createAgent(agent: Agent): Promise<Agent> {
     this.agents.set(agent.agent_id, agent);
     this.txs.set(agent.agent_id, []);
     return agent;
   }
 
-  getAgent(id: string): Agent | undefined {
+  async getAgent(id: string): Promise<Agent | undefined> {
     return this.agents.get(id);
   }
 
-  listAgents(): Agent[] {
+  async listAgents(): Promise<Agent[]> {
     return [...this.agents.values()];
   }
 
-  updateAgent(agent: Agent): Agent {
+  async updateAgent(agent: Agent): Promise<Agent> {
     this.agents.set(agent.agent_id, agent);
     return agent;
   }
 
-  addTransaction(tx: Transaction): Transaction {
+  async addTransaction(tx: Transaction): Promise<Transaction> {
     const arr = this.txs.get(tx.agent_id) ?? [];
     arr.push(tx);
     this.txs.set(tx.agent_id, arr);
     return tx;
   }
 
-  listTransactions(agentId: string): Transaction[] {
+  async listTransactions(agentId: string): Promise<Transaction[]> {
     return this.txs.get(agentId) ?? [];
   }
-}
 
-export const store: Store = new InMemoryStore();
+  async close(): Promise<void> {
+    /* nothing to tear down */
+  }
+}

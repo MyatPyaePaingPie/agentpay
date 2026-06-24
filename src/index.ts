@@ -1,8 +1,10 @@
 import { createApp } from './app';
 import { config } from './config';
 import { ledger } from './xrpl/ledger';
+import { initStore, getStore } from './store';
 
 async function main() {
+  await initStore();
   await ledger.connect();
   const app = createApp();
   const server = app.listen(config.port, () => {
@@ -14,6 +16,7 @@ async function main() {
     console.log('\n[agentpay] shutting down…');
     server.close();
     await ledger.disconnect();
+    await getStore().close();
     process.exit(0);
   };
   process.on('SIGINT', shutdown);

@@ -1,4 +1,6 @@
 import express from 'express';
+import cors from 'cors';
+import { config } from './config';
 import { apiKeyAuth } from './middleware/auth';
 import { notFound, errorHandler } from './middleware/error';
 import { agentsRouter } from './routes/agents';
@@ -6,6 +8,7 @@ import { paymentsRouter } from './routes/payments';
 
 export function createApp() {
   const app = express();
+  app.use(cors({ origin: config.corsOrigin }));
   app.use(express.json());
 
   app.get('/health', (_req, res) => res.json({ ok: true, service: 'agentpay' }));

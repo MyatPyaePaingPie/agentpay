@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { randomUUID } from 'node:crypto';
-import { store } from '../store/store';
+import { getStore } from '../store';
 import { ledger } from '../xrpl/ledger';
 import { humanAuth } from '../middleware/auth';
 import { config } from '../config';
@@ -8,8 +8,8 @@ import { Agent, Policy } from '../types';
 
 export const agentsRouter = Router();
 
-/** POST /agents — provision an agent: generate identity wallet + attach policy. */
-agentsRouter.post('/', (req, res) => {
+/** POST /agents — provision an agent: generate funded identity wallet + attach policy. */
+agentsRouter.post('/', async (req, res) => {
   const {
     name,
     daily_limit,
@@ -30,7 +30,7 @@ agentsRouter.post('/', (req, res) => {
     return res.status(400).json({ error: 'allowed_categories_required' });
   }
 
-  const wallet = ledger.newAgentWallet();
+  const wallet = await ledger.provisionAgentWallet();
   const policy: Policy = {
     daily_limit,
     hard_limit_per_tx,
@@ -44,36 +44,39 @@ agentsRouter.post('/', (req, res) => {
     name,
     wallet_address: wallet.address,
     wallet_seed: wallet.seed,
+    wallet_funded: wallet.funded,
     policy_id: `pol_${randomUUID().slice(0, 8)}`,
     policy,
     frozen: false,
     created_at: new Date().toISOString(),
   };
-  store.createAgent(agent);
+  await getStore().createAgent(agent);
 
   return res.status(201).json({
     agent_id: agent.agent_id,
     wallet_address: agent.wallet_address,
+    wallet_funded: agent.wallet_funded,
     policy_id: agent.policy_id,
     explorer: `${config.xrpl.explorerAccountBase}${agent.wallet_address}`,
   });
 });
 
 /** GET /agents — list all agents (seeds stripped). */
-agentsRouter.get('/', (_req, res) => {
-  res.json(store.listAgents().map(publicAgent));
+agentsRouter.get('/', async (_req, res) => {
+  const agents = await getStore().listAgents();
+  res.json(agents.map(publicAgent));
 });
 
 /** GET /agents/:id — fetch one agent. */
-agentsRouter.get('/:id', (req, res) => {
-  const agent = store.getAgent(req.params.id);
+agentsRouter.get('/:id', async (req, res) => {
+  const agent = await getStore().getAgent(req.params.id);
   if (!agent) return res.status(404).json({ error: 'agent_not_found' });
   return res.json(publicAgent(agent));
 });
 
 /** PATCH /agents/:id/policy — update policy. Requires human authorization. */
-agentsRouter.patch('/:id/policy', humanAuth, (req, res) => {
-  const agent = store.getAgent(req.params.id);
+agentsRouter.patch('/:id/policy', humanAuth, async (req, res) => {
+  const agent = await getStore().getAgent(req.params.id);
   if (!agent) return res.status(404).json({ error: 'agent_not_found' });
 
   const updatable = [
@@ -89,7 +92,7 @@ agentsRouter.patch('/:id/policy', humanAuth, (req, res) => {
   for (const key of updatable) {
     if (key in body) target[key] = body[key];
   }
-  store.updateAgent(agent);
+  await getStore().updateAgent(agent);
   return res.json(publicAgent(agent));
 });
 
@@ -98,11 +101,11 @@ agentsRouter.post('/:id/freeze', (req, res) => setFrozen(req.params.id, true, re
 /** POST /agents/:id/unfreeze — re-enable after human review. */
 agentsRouter.post('/:id/unfreeze', (req, res) => setFrozen(req.params.id, false, res));
 
-function setFrozen(id: string, frozen: boolean, res: import('express').Response) {
-  const agent = store.getAgent(id);
+async function setFrozen(id: string, frozen: boolean, res: import('express').Response) {
+  const agent = await getStore().getAgent(id);
   if (!agent) return res.status(404).json({ error: 'agent_not_found' });
   agent.frozen = frozen;
-  store.updateAgent(agent);
+  await getStore().updateAgent(agent);
   return res.json({ agent_id: agent.agent_id, frozen: agent.frozen });
 }
 

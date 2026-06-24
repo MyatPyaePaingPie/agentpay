@@ -15,7 +15,8 @@ export interface Agent {
   agent_id: string;
   name: string;
   wallet_address: string;       // XRPL classic address — the agent's identity
-  wallet_seed?: string;         // POC ONLY: kept in memory, never returned by the API
+  wallet_seed?: string;         // POC ONLY: kept in store, never returned by the API
+  wallet_funded: boolean;       // funded on the testnet → can sign its own audit entries
   policy_id: string;
   policy: Policy;
   frozen: boolean;              // kill switch / velocity freeze
@@ -37,5 +38,6 @@ export interface Transaction {
   escalated: boolean;
   tx_hash?: string;             // XRPL on-chain audit hash (approved only)
   ledger: 'xrpl-testnet' | 'simulated' | 'none';
+  audit_signer?: 'agent' | 'platform' | 'none'; // who signed the on-chain entry
   timestamp: string;
 }
