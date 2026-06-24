@@ -89,25 +89,52 @@ function — trivially unit-testable.
 
 ```
 src/
-  index.ts            bootstrap (connect XRPL, start server)
-  app.ts              express wiring + API-key gate
+  index.ts            bootstrap (init store, connect XRPL, start server)
+  app.ts              express wiring + CORS + API-key gate
   config.ts           env-resolved config
   types.ts            Agent / Policy / Transaction
   policy/engine.ts    pure policy evaluation (the cage)
-  store/store.ts      Store interface + in-memory impl (swap in Postgres)
-  xrpl/ledger.ts      testnet audit trail (fallback-first)
+  store/store.ts      async Store interface + in-memory impl
+  store/sql.ts        SqlStore over a Postgres-compatible Queryable
+  store/postgres.ts   production store (node-postgres pool)
+  store/index.ts      store factory (Postgres if DATABASE_URL, else in-memory)
+  xrpl/ledger.ts      testnet audit trail, agent-signed (fallback-first)
   routes/             agents + payments
   middleware/         auth (api key + human auth), error handling
+db/schema.sql         canonical Postgres schema
+docker-compose.yml    local Postgres
 scripts/demo.ts       end-to-end demo of every safety layer
+scripts/test-store.ts store contract test (in-memory + PGlite)
+sdk/                  runtime SDK: typed client + LangChain + AutoGen adapters
+dashboard/            React operator console (Vite + TS)
 ```
 
-### XRPL audit trail
+### Persistence
 
-Each agent gets its own keypair (its identity). Each **approved** payment writes
-an immutable record on the XRPL testnet — a 1-drop payment from a funded `audit`
-wallet to a `sink` wallet, with the payment details in a memo — returning a real
-tx hash you can open on the testnet explorer. If XRPL is disabled or the testnet
-is unreachable, the trail degrades to a simulated record so the API never fails.
+In-memory by default (zero setup). Set `DATABASE_URL` to use PostgreSQL — the
+`SqlStore` runs the exact SQL against `node-postgres` in production and against
+PGlite in `npm run test:store`, so the data layer is verified with no infra:
+
+```bash
+docker compose up -d
+DATABASE_URL=postgres://agentpay:agentpay@localhost:5432/agentpay npm run dev
+```
+
+### XRPL audit trail (agent-signed)
+
+Each agent gets its **own funded testnet wallet** and signs its **own** audit
+entries — a 1-drop payment (agent → platform sink) with the payment details in a
+memo, returning a real explorer-verifiable tx hash (`audit_signer: "agent"`). If
+an agent wallet couldn't be funded, the platform wallet signs the entry instead
+(still on-chain); if XRPL is unreachable, the entry degrades to a simulated
+record so the API never fails.
+
+### SDK & dashboard
+
+- **`sdk/`** — `AgentPayClient` plus `createAgentPaySpendTool` (LangChain) and
+  `agentPaySpendFunction` (OpenAI/AutoGen). See `sdk/README.md`.
+- **`dashboard/`** — operator console (`npm run dev` in `dashboard/`, needs the
+  API on `:4000`). See `dashboard/README.md`.
 
 ---
 
@@ -117,21 +144,17 @@ is unreachable, the trail degrades to a simulated record so the API never fails.
 
 **Deliberately NOT in this POC** (matches the product plan):
 - Real money movement — XRPL testnet only, no fiat settlement.
-- Persistence — in-memory store; restart clears state. Postgres adapter is the
-  next step (implement the `Store` interface).
 - Multi-tenant auth — a single shared API key, not per-org key management.
-- Agent-signed audit — records are written by a shared audit wallet, not each
-  agent's own key (avoids per-agent faucet funding). Production should have the
-  agent's wallet sign its own audit entry.
-- ⚠️ **Security:** agent wallet seeds are generated and held in memory for the
-  POC. They are never returned by the API, but a real deployment must store keys
-  in a KMS/HSM, not in process memory.
+- ⚠️ **Security:** agent wallet seeds are generated and stored (in memory or the
+  `agents` table) for the POC. They are never returned by the API, but a real
+  deployment must hold keys in a KMS/HSM, not in the app or its database.
 
 ---
 
 ## Next steps
 
-1. **Postgres adapter** — implement `Store` against PostgreSQL; wire via env.
-2. **Agent-signed audit** — fund agent wallets, have each sign its own record.
-3. **Revenue-agent primitives (Phase 2)** — capital envelopes, P&L tracking.
-4. **Runtime SDKs** — thin LangChain / AutoGen / CrewAI wrappers over `/pay`.
+1. **Revenue-agent primitives (Phase 2)** — capital envelopes, P&L tracking, risk
+   parameters (max drawdown, position size, stop-loss).
+2. **Per-org key management** — real multi-tenant API keys + rate limits.
+3. **KMS-backed signing** — move agent keys out of process/DB into a KMS/HSM.
+4. **Fiat rail** — Stripe test-mode settlement alongside the XRPL audit trail.
