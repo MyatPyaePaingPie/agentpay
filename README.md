@@ -124,25 +124,37 @@ sdk/                  runtime SDK: typed client + LangChain + AutoGen adapters
 dashboard/            React operator console (Vite + TS)
 ```
 
-### Persistence
+### Persistence (durable by default)
 
-In-memory by default (zero setup). Set `DATABASE_URL` to use PostgreSQL — the
-`SqlStore` runs the exact SQL against `node-postgres` in production and against
-PGlite in `npm run test:store`, so the data layer is verified with no infra:
+Three modes, selected by env:
+- **Default** — durable **PGlite on disk** (`./.agentpay-data`). Zero setup,
+  survives restarts.
+- `AGENTPAY_STORE=memory` — ephemeral in-memory (tests / throwaway demos).
+- `DATABASE_URL=…` — real PostgreSQL for multi-instance (production requires this).
+
+The `SqlStore` runs the exact same SQL against `node-postgres` (prod) and PGlite
+(disk + `npm run test:store`), so the data layer is verified with no infra:
 
 ```bash
 docker compose up -d
 DATABASE_URL=postgres://agentpay:agentpay@localhost:5432/agentpay npm run dev
 ```
 
-### XRPL audit trail (agent-signed)
+Money is stored as **integer cents** (`bigint`) and only converted to/from
+dollars at the API edge — limit math is exact.
+
+### XRPL audit trail (agent-signed, hash-only)
 
 Each agent gets its **own funded testnet wallet** and signs its **own** audit
-entries — a 1-drop payment (agent → platform sink) with the payment details in a
-memo, returning a real explorer-verifiable tx hash (`audit_signer: "agent"`). If
-an agent wallet couldn't be funded, the platform wallet signs the entry instead
-(still on-chain); if XRPL is unreachable, the entry degrades to a simulated
-record so the API never fails.
+entries — a 1-drop payment (agent → platform sink) whose memo contains only a
+**sha256 hash** of the record (`agentpay:v1:<hash>`), so vendor/task context stay
+off the public ledger. The full record lives in our DB and can be re-hashed to
+verify against the on-chain fingerprint. `audit_signer: "agent"` when the agent
+signed; the platform wallet is the fallback signer.
+
+Audit outcome is explicit: `xrpl-testnet` (confirmed), `simulated` (XRPL
+intentionally off), or `failed` (write attempted but couldn't — flagged for
+reconciliation, never silently treated as confirmed).
 
 ### SDK & dashboard
 
@@ -160,12 +172,8 @@ enforcement, payment flow, on-chain audit, idempotency, freeze.
 
 **Deliberately NOT in this POC** (matches the product plan):
 - Real money movement — XRPL testnet only, no fiat settlement.
-- Money is a JS float (`double precision`), not integer minor units — fine for a
-  testnet POC, must change before real money.
-- Durable store is opt-in — the default is in-memory (state clears on restart);
-  set `DATABASE_URL` for Postgres.
-- On-chain memos carry vendor/task context in clear text — before mainnet, put
-  only a hash on-chain and keep PII off the public ledger.
+- Automated audit reconciliation — `failed` rows are flagged but the retry/
+  reconcile worker isn't built.
 - ⚠️ **Security:** agent wallet seeds and policy keys live in the app/DB for the
   POC. A real deployment must hold keys in a KMS/HSM. The advisory-lock spend
   path is verified against PGlite + the in-memory mutex; the *cross-connection*
@@ -175,9 +183,7 @@ enforcement, payment flow, on-chain audit, idempotency, freeze.
 
 ## Next steps
 
-1. **Tier 3 hardening** — integer minor-unit money; hash-only on-chain (PII off
-   ledger); make audit failure first-class (queue + reconcile, don't silently
-   mark `simulated`); durable store by default.
-2. **Revenue-agent primitives (Phase 2)** — capital envelopes, P&L, drawdown.
-3. **KMS-backed signing** — move agent keys out of process/DB into a KMS/HSM.
+1. **Revenue-agent primitives (Phase 2)** — capital envelopes, P&L, drawdown.
+2. **KMS-backed signing** — move agent keys out of process/DB into a KMS/HSM.
+3. **Audit reconciliation worker** — retry `failed` on-chain writes; alert on backlog.
 4. **Fiat rail** — Stripe test-mode settlement alongside the XRPL audit trail.
