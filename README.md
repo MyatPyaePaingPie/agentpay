@@ -1,5 +1,11 @@
 # AgentPay — POC
 
+![TypeScript](https://img.shields.io/badge/TypeScript-5.x-3178C6?logo=typescript&logoColor=white)
+![Node](https://img.shields.io/badge/Node-%E2%89%A518-339933?logo=node.js&logoColor=white)
+![XRPL](https://img.shields.io/badge/XRPL-Testnet-23292F?logo=xrp&logoColor=white)
+![tests](https://img.shields.io/badge/tests-store%20%C2%B7%20concurrency%20%C2%B7%20HTTP-blue)
+![status](https://img.shields.io/badge/status-POC-orange)
+
 **The policy and identity layer for AI agent spending.**
 
 AgentPay sits between an AI agent runtime and existing payment rails. It gives
