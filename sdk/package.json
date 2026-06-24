@@ -1,0 +1,68 @@
+{
+  "name": "@agentpay/sdk",
+  "version": "0.1.0",
+  "description": "Runtime SDK for AgentPay — provision wallets and request in-policy payments from AI agents (LangChain / AutoGen / CrewAI / custom).",
+  "type": "module",
+  "main": "dist/src/index.js",
+  "types": "dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "import": "./dist/src/index.js"
+    },
+    "./langchain": {
+      "types": "./dist/src/langchain.d.ts",
+      "import": "./dist/src/langchain.js"
+    },
+    "./autogen": {
+      "types": "./dist/src/autogen.d.ts",
+      "import": "./dist/src/autogen.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit"
+  },
+  "keywords": [
+    "agentpay",
+    "ai-agents",
+    "payments",
+    "policy",
+    "langchain",
+    "autogen",
+    "crewai",
+    "tool-calling"
+  ],
+  "license": "MIT",
+  "peerDependencies": {
+    "@langchain/core": "^0.3.0",
+    "langchain": "^0.3.0",
+    "zod": "^3.23.0"
+  },
+  "peerDependenciesMeta": {
+    "@langchain/core": {
+      "optional": true
+    },
+    "langchain": {
+      "optional": true
+    },
+    "zod": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@langchain/core": "^0.3.0",
+    "@types/node": "^22.10.0",
+    "langchain": "^0.3.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "zod": "^3.23.0"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
