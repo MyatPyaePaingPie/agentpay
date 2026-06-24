@@ -44,7 +44,13 @@ export interface ProvisionAgentInput {
 export interface ProvisionAgentResult {
   agent_id: string;
   wallet_address: string;
+  wallet_funded?: boolean;
   policy_id: string;
+  /**
+   * The agent's scoped token, returned ONCE. Hand THIS to the agent runtime
+   * (via an agent-scoped client / spend tool) — never the org API key.
+   */
+  agent_token: string;
   explorer: string;
 }
 
@@ -151,8 +157,18 @@ export class AgentPayError extends Error {
 export interface AgentPayClientOptions {
   /** Base URL of the AgentPay server. Default: `http://localhost:4000`. */
   baseUrl?: string;
-  /** API key sent as `x-api-key` on every `/agents*` request. */
-  apiKey: string;
+  /**
+   * Operator API key, sent as `x-api-key`. Use for management (provision, list,
+   * policy, freeze). Provide either this or {@link AgentPayClientOptions.agentToken}.
+   */
+  apiKey?: string;
+  /**
+   * Agent-scoped token, sent as `x-agent-token`. Least-privilege credential to
+   * give an agent runtime: it can only pay/read for its OWN agent and cannot
+   * manage policy or the kill switch. Hand the spend tool a client built with
+   * this — never the org API key.
+   */
+  agentToken?: string;
   /**
    * Human-authorization token sent as `x-human-auth` on policy PATCH requests.
    * Required only if you call {@link AgentPayClient.updatePolicy}.
@@ -169,16 +185,18 @@ const DEFAULT_BASE_URL = "http://localhost:4000";
 
 export class AgentPayClient {
   private readonly baseUrl: string;
-  private readonly apiKey: string;
+  private readonly apiKey?: string;
+  private readonly agentToken?: string;
   private readonly humanAuthToken?: string;
   private readonly fetchImpl: typeof fetch;
 
   constructor(options: AgentPayClientOptions) {
-    if (!options || !options.apiKey) {
-      throw new Error("AgentPayClient requires an `apiKey`.");
+    if (!options || (!options.apiKey && !options.agentToken)) {
+      throw new Error("AgentPayClient requires an `apiKey` or an `agentToken`.");
     }
     this.baseUrl = (options.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, "");
     this.apiKey = options.apiKey;
+    this.agentToken = options.agentToken;
     this.humanAuthToken = options.humanAuthToken;
 
     const f = options.fetch ?? globalThis.fetch;
@@ -273,10 +291,10 @@ export class AgentPayClient {
     path: string,
     opts: { body?: unknown; humanAuth?: boolean } = {},
   ): Promise<T> {
-    const headers: Record<string, string> = {
-      "x-api-key": this.apiKey,
-      accept: "application/json",
-    };
+    const headers: Record<string, string> = { accept: "application/json" };
+    // Prefer the operator key; fall back to the agent-scoped token.
+    if (this.apiKey) headers["x-api-key"] = this.apiKey;
+    else if (this.agentToken) headers["x-agent-token"] = this.agentToken;
     if (opts.humanAuth && this.humanAuthToken) {
       headers["x-human-auth"] = this.humanAuthToken;
     }

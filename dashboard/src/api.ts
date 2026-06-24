@@ -194,16 +194,18 @@ export const api = {
     );
   },
 
+  // Kill switch is human-authorized server-side, so send x-human-auth.
   freeze(id: string): Promise<FreezeResponse> {
     return request<FreezeResponse>(`/agents/${encodeURIComponent(id)}/freeze`, {
       method: 'POST',
+      humanAuth: true,
     });
   },
 
   unfreeze(id: string): Promise<FreezeResponse> {
     return request<FreezeResponse>(
       `/agents/${encodeURIComponent(id)}/unfreeze`,
-      { method: 'POST' },
+      { method: 'POST', humanAuth: true },
     );
   },
 };

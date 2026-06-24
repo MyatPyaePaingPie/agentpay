@@ -110,17 +110,40 @@ try {
 
 ---
 
+## Two credentials: operator vs agent (least privilege)
+
+There are two kinds of caller. Keep them in separate clients:
+
+- **Operator** — holds the org `apiKey` (and optional `humanAuthToken`). Use for
+  management: provision, list, policy, freeze.
+- **Agent** — holds only its own scoped `agentToken` (returned once from
+  `provisionAgent`). It can pay and read its OWN transactions and nothing else —
+  no other agents, no policy changes, no kill switch.
+
+Never give an agent runtime the org key or the human-auth token.
+
+```ts
+// Operator provisions and gets the agent's one-time token.
+const operator = new AgentPayClient({ apiKey: "demo-key", humanAuthToken: "human-override" });
+const { agent_id, agent_token } = await operator.provisionAgent({ name: "research-bot", daily_limit: 50, hard_limit_per_tx: 20, allowed_categories: ["compute"] });
+
+// The AGENT gets a scoped client — token only.
+const agent = new AgentPayClient({ agentToken: agent_token });
+await agent.pay(agent_id, { vendor: "openai.com", amount: 12, category: "compute" });
+```
+
 ## LangChain
 
 `createAgentPaySpendTool` returns a `DynamicStructuredTool` you can drop into a
-LangChain agent. The tool validates arguments with a zod schema and returns a
-short string the LLM can read.
+LangChain agent. Build it from an **agent-scoped** client so the LLM can only
+spend within its own cage.
 
 ```ts
 import { AgentPayClient } from "@agentpay/sdk";
 import { createAgentPaySpendTool } from "@agentpay/sdk/langchain";
 
-const client = new AgentPayClient({ apiKey: "demo-key" });
+// Scoped to one agent — no org key in the LLM's reach.
+const client = new AgentPayClient({ agentToken: "agt_sk_..." });
 const agentId = "agent_123";
 
 const spendTool = createAgentPaySpendTool(client, agentId);
