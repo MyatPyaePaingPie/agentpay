@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  backend:
+    name: typecheck + tests (incl. real Postgres)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: agentpay
+          POSTGRES_PASSWORD: agentpay
+          POSTGRES_DB: agentpay
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U agentpay"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      # Used only by `npm run test:pg`; the other suites are self-contained.
+      DATABASE_URL: postgres://agentpay:agentpay@localhost:5432/agentpay
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test          # store (pglite) + http security suite
+      - run: npm run test:pg   # cross-connection advisory-lock proof on real Postgres
+
+  packages:
+    name: build sdk + dashboard
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: build sdk
+        working-directory: sdk
+        run: npm ci && npm run build
+      - name: build dashboard
+        working-directory: dashboard
+        run: npm ci && npm run build
