@@ -1,5 +1,17 @@
 import { Agent, Transaction } from '../types';
-import { evaluate, startOfUtcDay, velocityWindowStart } from '../policy/engine';
+import { decide, computePnl, Pnl, startOfUtcDay, velocityWindowStart } from '../policy/engine';
+
+export type { Pnl };
+
+/** Input to recording a revenue inflow (a capital return). */
+export interface RecordReturnInput {
+  agentId: string;
+  tx_id: string;
+  amount: number;        // integer cents
+  source?: string;
+  task_context?: string;
+  now: Date;
+}
 
 /** Input to an atomic spend reservation. */
 export interface ReserveSpendInput {
@@ -49,6 +61,10 @@ export interface Store {
   reserveSpend(input: ReserveSpendInput): Promise<ReserveSpendResult>;
   /** Write the on-chain audit outcome onto a previously reserved transaction. */
   finalizeAudit(txId: string, update: AuditUpdate): Promise<void>;
+  /** Record a revenue inflow (capital return) for a revenue agent. */
+  recordReturn(input: RecordReturnInput): Promise<{ tx: Transaction; pnl: Pnl }>;
+  /** Realized P&L snapshot for an agent. */
+  getPnl(agentId: string): Promise<Pnl>;
   close(): Promise<void>;
 }
 
@@ -62,6 +78,7 @@ export function buildReservedTx(
   return {
     tx_id: input.tx_id,
     agent_id: input.agentId,
+    kind: 'spend',
     vendor: input.vendor,
     amount: input.amount,
     category: input.category,
@@ -146,20 +163,21 @@ export class InMemoryStore implements Store {
 
       const agent = this.agents.get(input.agentId)!;
       const dayStart = startOfUtcDay(input.now);
-      const approvedTodaySum = history
-        .filter((t) => t.decision === 'approved' && Date.parse(t.timestamp) >= dayStart)
+      const spends = history.filter((t) => t.kind === 'spend' && t.decision === 'approved');
+      const approvedTodaySum = spends
+        .filter((t) => Date.parse(t.timestamp) >= dayStart)
         .reduce((s, t) => s + t.amount, 0);
       const windowStart = agent.policy.velocity_window_sec
         ? velocityWindowStart(input.now, agent.policy.velocity_window_sec)
         : 0;
-      const recentApprovedCount = history.filter(
-        (t) => t.decision === 'approved' && Date.parse(t.timestamp) >= windowStart,
-      ).length;
+      const recentApprovedCount = spends.filter((t) => Date.parse(t.timestamp) >= windowStart).length;
+      const deployedCents = spends.reduce((s, t) => s + t.amount, 0);
+      const returnedCents = history.filter((t) => t.kind === 'return').reduce((s, t) => s + t.amount, 0);
 
-      const verdict = evaluate(
+      const verdict = decide(
         agent,
         { amount: input.amount, category: input.category },
-        { approvedTodaySum, recentApprovedCount },
+        { approvedTodaySum, recentApprovedCount, deployedCents, returnedCents },
       );
 
       let froze = false;
@@ -187,6 +205,41 @@ export class InMemoryStore implements Store {
         return;
       }
     }
+  }
+
+  async recordReturn(input: RecordReturnInput): Promise<{ tx: Transaction; pnl: Pnl }> {
+    return this.runExclusive(input.agentId, () => {
+      const history = this.txs.get(input.agentId) ?? [];
+      const tx: Transaction = {
+        tx_id: input.tx_id,
+        agent_id: input.agentId,
+        kind: 'return',
+        vendor: input.source ?? 'return',
+        amount: input.amount,
+        category: 'return',
+        task_context: input.task_context,
+        decision: 'approved',
+        escalated: false,
+        ledger: 'none',
+        audit_signer: 'none',
+        timestamp: input.now.toISOString(),
+      };
+      history.push(tx);
+      this.txs.set(input.agentId, history);
+      return { tx, pnl: this.pnlFrom(history) };
+    });
+  }
+
+  async getPnl(agentId: string): Promise<Pnl> {
+    return this.pnlFrom(this.txs.get(agentId) ?? []);
+  }
+
+  private pnlFrom(history: Transaction[]): Pnl {
+    const deployed = history
+      .filter((t) => t.kind === 'spend' && t.decision === 'approved')
+      .reduce((s, t) => s + t.amount, 0);
+    const returned = history.filter((t) => t.kind === 'return').reduce((s, t) => s + t.amount, 0);
+    return computePnl(deployed, returned);
   }
 
   async close(): Promise<void> {

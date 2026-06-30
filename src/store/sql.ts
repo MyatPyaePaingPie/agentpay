@@ -1,9 +1,10 @@
-import { Agent, Policy, Transaction } from '../types';
-import { evaluate, startOfUtcDay, velocityWindowStart } from '../policy/engine';
+import { Agent, AgentType, Policy, Transaction } from '../types';
+import { decide, computePnl, Pnl, startOfUtcDay, velocityWindowStart } from '../policy/engine';
 import {
   Store,
   ReserveSpendInput,
   ReserveSpendResult,
+  RecordReturnInput,
   AuditUpdate,
   buildReservedTx,
 } from './store';
@@ -24,6 +25,7 @@ export const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS agents (
   agent_id         text PRIMARY KEY,
   org_id           text NOT NULL,
+  agent_type       text NOT NULL DEFAULT 'cost',
   name             text NOT NULL,
   wallet_address   text NOT NULL,
   wallet_seed      text,
@@ -42,6 +44,7 @@ CREATE TABLE IF NOT EXISTS transactions (
   seq             bigint GENERATED ALWAYS AS IDENTITY,
   tx_id           text PRIMARY KEY,
   agent_id        text NOT NULL REFERENCES agents(agent_id),
+  kind            text NOT NULL DEFAULT 'spend',
   vendor          text NOT NULL,
   amount          bigint NOT NULL,            -- integer minor units (cents)
   category        text NOT NULL,
@@ -65,6 +68,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS transactions_idem ON transactions (agent_id, i
 interface AgentRow {
   agent_id: string;
   org_id: string;
+  agent_type: AgentType;
   name: string;
   wallet_address: string;
   wallet_seed: string | null;
@@ -79,6 +83,7 @@ interface AgentRow {
 interface TxRow {
   tx_id: string;
   agent_id: string;
+  kind: 'spend' | 'return';
   vendor: string;
   amount: number | string; // bigint comes back as a string from node-postgres
   category: string;
@@ -99,6 +104,7 @@ function toAgent(r: AgentRow): Agent {
   return {
     agent_id: r.agent_id,
     org_id: r.org_id,
+    agent_type: r.agent_type,
     name: r.name,
     wallet_address: r.wallet_address,
     wallet_seed: r.wallet_seed ?? undefined,
@@ -115,6 +121,7 @@ function toTx(r: TxRow): Transaction {
   return {
     tx_id: r.tx_id,
     agent_id: r.agent_id,
+    kind: r.kind,
     vendor: r.vendor,
     amount: Number(r.amount), // bigint cents → number (exact within 2^53)
     category: r.category,
@@ -132,12 +139,12 @@ function toTx(r: TxRow): Transaction {
 }
 
 const INSERT_TX = `INSERT INTO transactions
-  (tx_id, agent_id, vendor, amount, category, task_context, decision, reason, escalated, idempotency_key, tx_hash, ledger, audit_signer, timestamp)
-  VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`;
+  (tx_id, agent_id, kind, vendor, amount, category, task_context, decision, reason, escalated, idempotency_key, tx_hash, ledger, audit_signer, timestamp)
+  VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`;
 
 function insertParams(tx: Transaction): unknown[] {
   return [
-    tx.tx_id, tx.agent_id, tx.vendor, tx.amount, tx.category, tx.task_context ?? null,
+    tx.tx_id, tx.agent_id, tx.kind, tx.vendor, tx.amount, tx.category, tx.task_context ?? null,
     tx.decision, tx.reason ?? null, tx.escalated, tx.idempotency_key ?? null,
     tx.tx_hash ?? null, tx.ledger, tx.audit_signer ?? null, tx.timestamp,
   ];
@@ -161,10 +168,10 @@ export class SqlStore implements Store {
   async createAgent(agent: Agent): Promise<Agent> {
     await this.db.query(
       `INSERT INTO agents
-         (agent_id, org_id, name, wallet_address, wallet_seed, wallet_funded, agent_token_hash, policy_id, policy, frozen, created_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+         (agent_id, org_id, agent_type, name, wallet_address, wallet_seed, wallet_funded, agent_token_hash, policy_id, policy, frozen, created_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
       [
-        agent.agent_id, agent.org_id, agent.name, agent.wallet_address, agent.wallet_seed ?? null,
+        agent.agent_id, agent.org_id, agent.agent_type, agent.name, agent.wallet_address, agent.wallet_seed ?? null,
         agent.wallet_funded, agent.agent_token_hash, agent.policy_id, JSON.stringify(agent.policy),
         agent.frozen, agent.created_at,
       ],
@@ -193,11 +200,11 @@ export class SqlStore implements Store {
   async updateAgent(agent: Agent): Promise<Agent> {
     await this.db.query(
       `UPDATE agents
-          SET org_id=$2, name=$3, wallet_address=$4, wallet_seed=$5, wallet_funded=$6,
-              agent_token_hash=$7, policy_id=$8, policy=$9, frozen=$10, created_at=$11
+          SET org_id=$2, agent_type=$3, name=$4, wallet_address=$5, wallet_seed=$6, wallet_funded=$7,
+              agent_token_hash=$8, policy_id=$9, policy=$10, frozen=$11, created_at=$12
         WHERE agent_id=$1`,
       [
-        agent.agent_id, agent.org_id, agent.name, agent.wallet_address, agent.wallet_seed ?? null,
+        agent.agent_id, agent.org_id, agent.agent_type, agent.name, agent.wallet_address, agent.wallet_seed ?? null,
         agent.wallet_funded, agent.agent_token_hash, agent.policy_id, JSON.stringify(agent.policy),
         agent.frozen, agent.created_at,
       ],
@@ -237,7 +244,7 @@ export class SqlStore implements Store {
 
       const dayStartIso = new Date(startOfUtcDay(input.now)).toISOString();
       const sumRes = await tx.query<{ s: number }>(
-        "SELECT COALESCE(SUM(amount),0) AS s FROM transactions WHERE agent_id=$1 AND decision='approved' AND timestamp >= $2",
+        "SELECT COALESCE(SUM(amount),0) AS s FROM transactions WHERE agent_id=$1 AND kind='spend' AND decision='approved' AND timestamp >= $2",
         [input.agentId, dayStartIso],
       );
       const approvedTodaySum = Number(sumRes.rows[0].s);
@@ -246,15 +253,18 @@ export class SqlStore implements Store {
         ? new Date(velocityWindowStart(input.now, agent.policy.velocity_window_sec)).toISOString()
         : new Date(0).toISOString();
       const cntRes = await tx.query<{ c: number }>(
-        "SELECT COUNT(*) AS c FROM transactions WHERE agent_id=$1 AND decision='approved' AND timestamp >= $2",
+        "SELECT COUNT(*) AS c FROM transactions WHERE agent_id=$1 AND kind='spend' AND decision='approved' AND timestamp >= $2",
         [input.agentId, windowStartIso],
       );
       const recentApprovedCount = Number(cntRes.rows[0].c);
 
-      const verdict = evaluate(
+      // Revenue-agent aggregates (cheap; only consulted for revenue agents).
+      const { deployedCents, returnedCents } = await this.deployedReturned(tx, input.agentId);
+
+      const verdict = decide(
         agent,
         { amount: input.amount, category: input.category },
-        { approvedTodaySum, recentApprovedCount },
+        { approvedTodaySum, recentApprovedCount, deployedCents, returnedCents },
       );
 
       let froze = false;
@@ -275,6 +285,49 @@ export class SqlStore implements Store {
       'UPDATE transactions SET ledger=$2, tx_hash=$3, audit_hash=$4, audit_signer=$5 WHERE tx_id=$1',
       [txId, update.ledger, update.tx_hash ?? null, update.audit_hash ?? null, update.audit_signer ?? null],
     );
+  }
+
+  /** Deployed (approved spends) and returned (revenue inflows), in cents. */
+  private async deployedReturned(q: Queryable, agentId: string): Promise<{ deployedCents: number; returnedCents: number }> {
+    const res = await q.query<{ deployed: number; returned: number }>(
+      `SELECT
+         COALESCE(SUM(amount) FILTER (WHERE kind='spend' AND decision='approved'), 0) AS deployed,
+         COALESCE(SUM(amount) FILTER (WHERE kind='return'), 0) AS returned
+       FROM transactions WHERE agent_id=$1`,
+      [agentId],
+    );
+    return { deployedCents: Number(res.rows[0].deployed), returnedCents: Number(res.rows[0].returned) };
+  }
+
+  async recordReturn(input: RecordReturnInput): Promise<{ tx: Transaction; pnl: Pnl }> {
+    if (!this.db.transaction) {
+      throw new Error('SqlStore requires a transactional Queryable');
+    }
+    return this.db.transaction(async (tx) => {
+      await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [input.agentId]);
+      const row: Transaction = {
+        tx_id: input.tx_id,
+        agent_id: input.agentId,
+        kind: 'return',
+        vendor: input.source ?? 'return',
+        amount: input.amount,
+        category: 'return',
+        task_context: input.task_context,
+        decision: 'approved',
+        escalated: false,
+        ledger: 'none',
+        audit_signer: 'none',
+        timestamp: input.now.toISOString(),
+      };
+      await tx.query(INSERT_TX, insertParams(row));
+      const { deployedCents, returnedCents } = await this.deployedReturned(tx, input.agentId);
+      return { tx: row, pnl: computePnl(deployedCents, returnedCents) };
+    });
+  }
+
+  async getPnl(agentId: string): Promise<Pnl> {
+    const { deployedCents, returnedCents } = await this.deployedReturned(this.db, agentId);
+    return computePnl(deployedCents, returnedCents);
   }
 
   async close(): Promise<void> {

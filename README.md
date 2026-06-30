@@ -50,13 +50,31 @@ Policy changes and the kill switch additionally require `x-human-auth: <HUMAN_AU
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| `POST` | `/agents` | operator | Provision an agent — funded XRPL wallet + scoped token + policy |
+| `POST` | `/agents` | operator | Provision an agent (`cost` or `revenue`) — funded XRPL wallet + scoped token + policy |
 | `GET` | `/agents` | operator | List agents in your org |
 | `GET` | `/agents/:id` | owner | Get one agent (seed + token hash never returned) |
-| `POST` | `/agents/:id/pay` | owner or agent | Request a payment → policy check → approve/decline |
-| `GET` | `/agents/:id/transactions` | owner or agent | Per-agent spend history |
+| `POST` | `/agents/:id/pay` | owner or agent | Request a payment / capital deployment → policy check → approve/decline |
+| `GET` | `/agents/:id/transactions` | owner or agent | Per-agent transaction history |
+| `POST` | `/agents/:id/return` | owner or agent | **(revenue)** Record a capital return; replenishes the envelope, updates P&L |
+| `GET` | `/agents/:id/pnl` | owner or agent | **(revenue)** Realized P&L / ROI snapshot |
 | `PATCH` | `/agents/:id/policy` | operator + **human** | Update policy (validated) |
 | `POST` | `/agents/:id/freeze` · `/unfreeze` | operator + **human** | Kill switch |
+
+### Two agent types
+
+- **Cost agents** (default) — *spend to complete tasks*. Governed by daily limit,
+  hard per-tx limit, category lock, soft-limit escalation, and velocity.
+- **Revenue agents** (Phase 2) — *deploy capital to make money*. Governed by a
+  **capital envelope** (max outstanding = deployed − returned) and a **per-deployment
+  size cap**; capital returns are recorded via `/return` and tracked as
+  realized **P&L / ROI** (cash-flow basis: `returned − deployed`).
+
+```http
+POST /agents          (x-api-key)
+{ "name": "trader-01", "agent_type": "revenue",
+  "capital_envelope": 1000, "max_position_per_tx": 200,
+  "allowed_categories": ["trading"] }
+```
 
 ### Provision
 
@@ -175,10 +193,14 @@ reconciliation, never silently treated as confirmed).
 ## POC scope & honest limits
 
 **In scope:** provisioning, per-agent identity + ownership, race-free policy
-enforcement, payment flow, on-chain audit, idempotency, freeze.
+enforcement, payment flow, on-chain audit, idempotency, freeze, and revenue
+agents (capital envelope + position size + P&L/ROI).
 
 **Deliberately NOT in this POC** (matches the product plan):
 - Real money movement — XRPL testnet only, no fiat settlement.
+- Revenue-agent P&L is **cash-flow basis** (`returned − deployed`), not
+  mark-to-market; drawdown/stop-loss is deferred to Phase 2.1 (needs
+  position-level tracking to be meaningful).
 - Automated audit reconciliation — `failed` rows are flagged but the retry/
   reconcile worker isn't built.
 - ⚠️ **Security:** agent wallet seeds and policy keys live in the app/DB for the
@@ -188,9 +210,19 @@ enforcement, payment flow, on-chain audit, idempotency, freeze.
 
 ---
 
-## Next steps
+## Roadmap
 
-1. **Revenue-agent primitives (Phase 2)** — capital envelopes, P&L, drawdown.
-2. **KMS-backed signing** — move agent keys out of process/DB into a KMS/HSM.
+| Phase | Scope | Status |
+|---|---|---|
+| **1 — POC core** | Identity, race-free spend limits, on-chain audit, freeze | ✅ shipped |
+| **1.5 — Platform** | Per-agent identity/ownership, Postgres + durable default, SDK, dashboard, CI | ✅ shipped |
+| **2 — Revenue agents** | Capital envelope, position size, capital returns, P&L / ROI | ✅ shipped |
+| **2.1 — Risk** | Mark-to-market drawdown + auto stop-loss (needs position-level tracking) | ⬜ next |
+| **3 — Production hardening** | KMS/HSM key custody · audit-reconciliation worker · rate limiting + key rotation | ⬜ |
+| **4 — Rails & scale** | Fiat settlement (Stripe test mode) · multi-instance ops | ⬜ |
+| **5 — Validation / GTM** | Design-partner pilots; confirm the policy primitives partners will pay for | ⬜ |
+
+### Immediate next steps
+1. **KMS-backed signing** — biggest "before real money" item (seeds currently in the DB).
+2. **Drawdown / stop-loss (Phase 2.1)** — the one revenue control deliberately deferred until positions are tracked, so the metric is honest rather than cash-flow-only.
 3. **Audit reconciliation worker** — retry `failed` on-chain writes; alert on backlog.
-4. **Fiat rail** — Stripe test-mode settlement alongside the XRPL audit trail.

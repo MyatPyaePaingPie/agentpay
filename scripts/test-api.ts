@@ -140,7 +140,28 @@ async function main() {
   const approvedRace = races.filter((r) => r.json.status === 'approved').length;
   ok(approvedRace === 1, `8 concurrent over-limit pays → exactly one approved (got ${approvedRace})`);
 
-  console.log(`\nAll ${passed} HTTP security checks passed.`);
+  // --- Phase 2: revenue agents (capital envelope, position size, returns, P&L) ---
+  const rev = await call('POST', '/agents', { key: 'key-org1', body: { name: 'trader', agent_type: 'revenue', capital_envelope: 100, max_position_per_tx: 30, allowed_categories: ['trading'] } });
+  ok(rev.status === 201 && rev.json.agent_type === 'revenue', 'provision revenue agent');
+  const idR = rev.json.agent_id as string;
+  const deploy = (amt: number) => call('POST', `/agents/${idR}/pay`, { key: 'key-org1', body: { vendor: 'binance', amount: amt, category: 'trading' } });
+
+  ok((await deploy(30)).json.status === 'approved', 'revenue: deploy $30 within envelope → approved');
+  await deploy(30); // outstanding 60
+  ok((await deploy(50)).json.reason === 'position_size_exceeded', 'revenue: $50 > $30 position cap → declined');
+  ok((await deploy(30)).json.status === 'approved', 'revenue: deploy to $90 outstanding → approved');
+  ok((await deploy(30)).json.reason === 'capital_envelope_exhausted', 'revenue: $90+$30 > $100 envelope → declined');
+
+  const ret = await call('POST', `/agents/${idR}/return`, { key: 'key-org1', body: { amount: 40, source: 'binance' } });
+  ok(ret.status === 201 && ret.json.recorded === 40, 'revenue: record $40 return');
+  ok((await deploy(30)).json.status === 'approved', 'revenue: envelope freed by return → deploy approved');
+
+  const pnl = (await call('GET', `/agents/${idR}/pnl`, { key: 'key-org1' })).json.pnl as Record<string, number>;
+  ok(pnl.deployed === 120 && pnl.returned === 40 && pnl.outstanding === 80 && pnl.realized_pnl === -80, 'revenue: P&L (deployed 120, returned 40, outstanding 80, realized -80)');
+  ok(Math.abs((pnl.roi as number) + 0.6667) < 0.001, 'revenue: ROI ≈ -0.667');
+  ok((await call('POST', `/agents/${idB}/return`, { key: 'key-org1', body: { amount: 5 } })).status === 400, 'returns rejected for a cost agent → 400');
+
+  console.log(`\nAll ${passed} HTTP security + revenue checks passed.`);
 }
 
 main()

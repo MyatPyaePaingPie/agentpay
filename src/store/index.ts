@@ -39,4 +39,4 @@ export function getStore(): Store {
   return active;
 }
 
-export type { Store };
+export type { Store, Pnl } from './store';

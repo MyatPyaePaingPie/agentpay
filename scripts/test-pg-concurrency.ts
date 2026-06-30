@@ -23,6 +23,7 @@ function sampleAgent(id: string): Agent {
   return {
     agent_id: id,
     org_id: 'org_test',
+    agent_type: 'cost',
     name: id,
     wallet_address: `r${id}`,
     wallet_seed: `s${id}`,

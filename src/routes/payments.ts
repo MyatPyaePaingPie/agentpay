@@ -6,6 +6,7 @@ import { callerMayAccess, accessDenialStatus } from '../middleware/auth';
 import { config } from '../config';
 import { Transaction } from '../types';
 import { parseAmountToCents, toMajor } from '../util/money';
+import type { Pnl } from '../store';
 
 export const paymentsRouter = Router();
 
@@ -16,6 +17,17 @@ function explorerFor(hash?: string): string | undefined {
 /** Serialize a stored transaction (cents internally) to the public shape (dollars). */
 function serializeTx(t: Transaction) {
   return { ...t, amount: toMajor(t.amount), explorer: explorerFor(t.tx_hash) };
+}
+
+/** Serialize a P&L snapshot (cents → dollars; ROI stays a ratio). */
+function serializePnl(p: Pnl) {
+  return {
+    deployed: toMajor(p.deployed),
+    returned: toMajor(p.returned),
+    outstanding: toMajor(p.outstanding),
+    realized_pnl: toMajor(p.realized_pnl),
+    roi: p.roi,
+  };
 }
 
 /**
@@ -105,4 +117,43 @@ paymentsRouter.get('/:id/transactions', async (req, res) => {
 
   const txs = (await store.listTransactions(agent.agent_id)).map(serializeTx);
   return res.json(txs);
+});
+
+/**
+ * POST /agents/:id/return — record a revenue inflow (capital return) for a
+ * revenue agent. Replenishes the capital envelope and updates P&L.
+ */
+paymentsRouter.post('/:id/return', async (req, res) => {
+  const store = getStore();
+  const agent = await store.getAgent(req.params.id);
+  if (!agent || !callerMayAccess(res.locals.caller, agent)) {
+    return res.status(accessDenialStatus(res.locals.caller)).json({ error: 'agent_not_found' });
+  }
+  if (agent.agent_type !== 'revenue') {
+    return res.status(400).json({ error: 'returns_only_for_revenue_agents' });
+  }
+  const { amount, source, task_context } = req.body ?? {};
+  const amountCents = parseAmountToCents(amount);
+  if (amountCents === null) {
+    return res.status(400).json({ error: 'invalid_amount' });
+  }
+  const { tx, pnl } = await store.recordReturn({
+    agentId: agent.agent_id,
+    tx_id: `ret_${randomUUID().slice(0, 8)}`,
+    amount: amountCents,
+    source,
+    task_context,
+    now: new Date(),
+  });
+  return res.status(201).json({ tx_id: tx.tx_id, recorded: toMajor(tx.amount), pnl: serializePnl(pnl) });
+});
+
+/** GET /agents/:id/pnl — realized P&L / ROI snapshot for the agent. */
+paymentsRouter.get('/:id/pnl', async (req, res) => {
+  const store = getStore();
+  const agent = await store.getAgent(req.params.id);
+  if (!agent || !callerMayAccess(res.locals.caller, agent)) {
+    return res.status(accessDenialStatus(res.locals.caller)).json({ error: 'agent_not_found' });
+  }
+  return res.json({ agent_id: agent.agent_id, agent_type: agent.agent_type, pnl: serializePnl(await store.getPnl(agent.agent_id)) });
 });

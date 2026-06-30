@@ -15,6 +15,8 @@ const NUMERIC_POLICY_FIELDS = [
   'soft_limit_per_tx',
   'velocity_max_tx',
   'velocity_window_sec',
+  'capital_envelope',
+  'max_position_per_tx',
 ] as const;
 
 /** Validate a policy field value; returns an error code or null if valid. */
@@ -42,33 +44,49 @@ agentsRouter.post('/', requireOrg, async (req, res) => {
   if (!name || typeof name !== 'string') {
     return res.status(400).json({ error: 'name_required' });
   }
+  const agentType = body.agent_type ?? 'cost';
+  if (agentType !== 'cost' && agentType !== 'revenue') {
+    return res.status(400).json({ error: 'agent_type_must_be_cost_or_revenue' });
+  }
   // Validate every provided policy field up front.
-  for (const key of ['daily_limit', 'hard_limit_per_tx', 'allowed_categories', ...NUMERIC_POLICY_FIELDS]) {
+  for (const key of ['allowed_categories', ...NUMERIC_POLICY_FIELDS]) {
     if (key in body) {
       const err = validatePolicyField(key, body[key]);
       if (err) return res.status(400).json({ error: err });
     }
   }
-  if (typeof body.daily_limit !== 'number' || typeof body.hard_limit_per_tx !== 'number') {
-    return res.status(400).json({ error: 'daily_limit_and_hard_limit_per_tx_required' });
-  }
   if (!Array.isArray(body.allowed_categories) || body.allowed_categories.length === 0) {
     return res.status(400).json({ error: 'allowed_categories_required' });
+  }
+  // Type-specific required controls.
+  if (agentType === 'cost') {
+    if (typeof body.daily_limit !== 'number' || typeof body.hard_limit_per_tx !== 'number') {
+      return res.status(400).json({ error: 'daily_limit_and_hard_limit_per_tx_required' });
+    }
+  } else {
+    if (typeof body.capital_envelope !== 'number' || typeof body.max_position_per_tx !== 'number') {
+      return res.status(400).json({ error: 'capital_envelope_and_max_position_per_tx_required' });
+    }
   }
 
   const wallet = await ledger.provisionAgentWallet();
   const agentToken = generateAgentToken();
   const policy: Policy = {
-    daily_limit: body.daily_limit,
-    hard_limit_per_tx: body.hard_limit_per_tx,
+    // Cost controls (unused/0 for revenue agents).
+    daily_limit: body.daily_limit ?? 0,
+    hard_limit_per_tx: body.hard_limit_per_tx ?? 0,
     allowed_categories: body.allowed_categories,
     soft_limit_per_tx: body.soft_limit_per_tx,
     velocity_max_tx: body.velocity_max_tx,
     velocity_window_sec: body.velocity_window_sec,
+    // Revenue controls.
+    capital_envelope: body.capital_envelope,
+    max_position_per_tx: body.max_position_per_tx,
   };
   const agent: Agent = {
     agent_id: `agt_${randomUUID().slice(0, 8)}`,
     org_id: caller.orgId,
+    agent_type: agentType,
     name,
     wallet_address: wallet.address,
     wallet_seed: wallet.seed,
@@ -83,6 +101,7 @@ agentsRouter.post('/', requireOrg, async (req, res) => {
 
   return res.status(201).json({
     agent_id: agent.agent_id,
+    agent_type: agent.agent_type,
     wallet_address: agent.wallet_address,
     wallet_funded: agent.wallet_funded,
     policy_id: agent.policy_id,

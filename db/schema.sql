@@ -5,6 +5,7 @@
 CREATE TABLE IF NOT EXISTS agents (
   agent_id         text PRIMARY KEY,
   org_id           text NOT NULL,                 -- owning tenant (from API key)
+  agent_type       text NOT NULL DEFAULT 'cost',  -- 'cost' | 'revenue'
   name             text NOT NULL,
   wallet_address   text NOT NULL,
   wallet_seed      text,                          -- POC ONLY: use a KMS/HSM in production
@@ -23,6 +24,7 @@ CREATE TABLE IF NOT EXISTS transactions (
   seq             bigint GENERATED ALWAYS AS IDENTITY,
   tx_id           text PRIMARY KEY,
   agent_id        text NOT NULL REFERENCES agents(agent_id),
+  kind            text NOT NULL DEFAULT 'spend',  -- 'spend' (outflow) | 'return' (revenue inflow)
   vendor          text NOT NULL,
   amount          double precision NOT NULL,
   category        text NOT NULL,

@@ -14,8 +14,29 @@ export interface PolicyRequest {
  * immediately.
  */
 export interface SpendContext {
-  approvedTodaySum: number;     // cents
-  recentApprovedCount: number;
+  approvedTodaySum: number;     // cents (cost agents)
+  recentApprovedCount: number;  // cost agents
+  deployedCents: number;        // Σ approved capital deployed (revenue agents)
+  returnedCents: number;        // Σ capital returned (revenue agents)
+}
+
+/** Realized P&L snapshot for a revenue agent (all cents until serialized). */
+export interface Pnl {
+  deployed: number;
+  returned: number;
+  outstanding: number;          // deployed − returned (capital currently at risk)
+  realized_pnl: number;         // returned − deployed (cash-flow basis)
+  roi: number | null;           // realized_pnl / deployed, or null if nothing deployed
+}
+
+export function computePnl(deployedCents: number, returnedCents: number): Pnl {
+  return {
+    deployed: deployedCents,
+    returned: returnedCents,
+    outstanding: deployedCents - returnedCents,
+    realized_pnl: returnedCents - deployedCents,
+    roi: deployedCents > 0 ? (returnedCents - deployedCents) / deployedCents : null,
+  };
 }
 
 export interface PolicyResult {
@@ -91,4 +112,49 @@ export function evaluate(
   }
 
   return { decision: 'approved', escalated: false };
+}
+
+/**
+ * Revenue-agent capital deployment (Phase 2). The cage here is a capital
+ * envelope (how much may be outstanding at once) plus a per-deployment size cap.
+ * P&L is tracked separately; this only governs whether capital may be deployed.
+ */
+export function evaluateRevenue(
+  agent: Agent,
+  req: PolicyRequest,
+  ctx: SpendContext,
+): PolicyResult {
+  const p = agent.policy;
+
+  if (agent.frozen) {
+    return { decision: 'declined', reason: 'wallet_frozen', escalated: false };
+  }
+  if (!Number.isInteger(req.amount) || req.amount <= 0) {
+    return { decision: 'declined', reason: 'invalid_amount', escalated: false };
+  }
+  if (p.capital_envelope == null || p.max_position_per_tx == null
+      || !Number.isFinite(p.capital_envelope) || !Number.isFinite(p.max_position_per_tx)) {
+    return { decision: 'declined', reason: 'policy_misconfigured', escalated: false };
+  }
+  // Category lock still applies (e.g. ['trading', 'arbitrage']).
+  if (!p.allowed_categories.includes(req.category)) {
+    return { decision: 'declined', reason: 'category_not_allowed', escalated: false };
+  }
+  // Per-deployment size cap.
+  if (req.amount > toCents(p.max_position_per_tx)) {
+    return { decision: 'declined', reason: 'position_size_exceeded', escalated: false };
+  }
+  // Capital envelope — outstanding (deployed − returned) plus this deployment.
+  const outstanding = ctx.deployedCents - ctx.returnedCents;
+  if (outstanding + req.amount > toCents(p.capital_envelope)) {
+    return { decision: 'declined', reason: 'capital_envelope_exhausted', escalated: false };
+  }
+  return { decision: 'approved', escalated: false };
+}
+
+/** Dispatch to the right policy based on agent type. */
+export function decide(agent: Agent, req: PolicyRequest, ctx: SpendContext): PolicyResult {
+  return agent.agent_type === 'revenue'
+    ? evaluateRevenue(agent, req, ctx)
+    : evaluate(agent, req, ctx);
 }

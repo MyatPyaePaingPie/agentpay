@@ -1,19 +1,32 @@
 export type Category = string;
 
+/**
+ * cost   — spends money to complete tasks; governed by spend limits (daily,
+ *          per-tx, category, velocity).
+ * revenue— deploys capital to make money; governed by a capital envelope,
+ *          per-deployment size, and tracked P&L. (Phase 2)
+ */
+export type AgentType = 'cost' | 'revenue';
+
 /** Spending rules enforced at the infrastructure layer, not in agent code. */
 export interface Policy {
+  // --- cost-agent controls ---
   daily_limit: number;          // max total approved spend per UTC day
   hard_limit_per_tx: number;    // absolute ceiling for a single transaction
   soft_limit_per_tx?: number;   // above this: approved but escalated for human review
   allowed_categories: Category[];
   velocity_max_tx?: number;     // max approved tx within velocity_window_sec
   velocity_window_sec?: number;
+  // --- revenue-agent controls (Phase 2) ---
+  capital_envelope?: number;    // max capital deployed-and-outstanding at once
+  max_position_per_tx?: number; // max single capital deployment
 }
 
 /** An agent is a distinct economic actor with its own wallet and policy. */
 export interface Agent {
   agent_id: string;
   org_id: string;               // owning tenant (resolved from the caller's API key)
+  agent_type: AgentType;        // 'cost' (default) or 'revenue'
   name: string;
   wallet_address: string;       // XRPL classic address — the agent's identity
   wallet_seed?: string;         // POC ONLY: kept in store, never returned by the API
@@ -31,6 +44,7 @@ export type Decision = 'approved' | 'declined';
 export interface Transaction {
   tx_id: string;
   agent_id: string;
+  kind: 'spend' | 'return';     // 'spend' = outflow (default); 'return' = revenue inflow (Phase 2)
   vendor: string;
   amount: number;               // INTERNAL: integer cents. Serialized to dollars at the API edge.
   category: Category;
