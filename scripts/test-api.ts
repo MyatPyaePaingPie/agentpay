@@ -72,6 +72,10 @@ async function main() {
   const idC = provC.json.agent_id as string;
   const tokenA = provA.json.agent_token as string;
 
+  // Custody boundary: the API never exposes the sealed key or token hash.
+  const got = (await call('GET', `/agents/${idA}`, { key: 'key-org1' })).json;
+  ok(!('wallet_seal' in got) && !('agent_token_hash' in got), 'GET agent never exposes wallet_seal or token hash');
+
   // Auth: no credential is rejected.
   ok((await call('GET', '/agents')).status === 401, 'no credential → 401');
   ok((await call('GET', '/agents', { key: 'nope' })).status === 401, 'bad api key → 401');

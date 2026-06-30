@@ -12,8 +12,9 @@
     "demo": "tsx scripts/demo.ts",
     "test:store": "tsx scripts/test-store.ts",
     "test:api": "tsx scripts/test-api.ts",
+    "test:vault": "tsx scripts/test-keyvault.ts",
     "test:pg": "tsx scripts/test-pg-concurrency.ts",
-    "test": "npm run test:store && npm run test:api"
+    "test": "npm run test:vault && npm run test:store && npm run test:api"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.2.17",

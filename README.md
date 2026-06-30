@@ -203,10 +203,15 @@ agents (capital envelope + position size + P&L/ROI).
   position-level tracking to be meaningful).
 - Automated audit reconciliation — `failed` rows are flagged but the retry/
   reconcile worker isn't built.
-- ⚠️ **Security:** agent wallet seeds and policy keys live in the app/DB for the
-  POC. A real deployment must hold keys in a KMS/HSM. The advisory-lock spend
-  path is verified against PGlite + the in-memory mutex; the *cross-connection*
-  guarantee needs a real multi-connection Postgres (Docker) to exercise fully.
+- 🔒 **Key custody:** agent wallet seeds are **encrypted at rest** (AES-256-GCM)
+  behind a `KeyVault`; the DB stores only sealed blobs, opened transiently in
+  memory at signing time. The dev master key comes from `MASTER_KEY` (hashed);
+  production sources it from a KMS (the app never holds it) and prod refuses to
+  boot without it. Remaining gap: **KMS-native signing** (key never leaves the
+  HSM) is the Phase 3.1 upgrade.
+- ⚠️ The advisory-lock spend path's *cross-connection* guarantee is exercised in
+  CI against real multi-connection Postgres; locally it runs on PGlite + the
+  in-memory mutex.
 
 ---
 
@@ -217,12 +222,15 @@ agents (capital envelope + position size + P&L/ROI).
 | **1 — POC core** | Identity, race-free spend limits, on-chain audit, freeze | ✅ shipped |
 | **1.5 — Platform** | Per-agent identity/ownership, Postgres + durable default, SDK, dashboard, CI | ✅ shipped |
 | **2 — Revenue agents** | Capital envelope, position size, capital returns, P&L / ROI | ✅ shipped |
-| **2.1 — Risk** | Mark-to-market drawdown + auto stop-loss (needs position-level tracking) | ⬜ next |
-| **3 — Production hardening** | KMS/HSM key custody · audit-reconciliation worker · rate limiting + key rotation | ⬜ |
+| **2.1 — Risk** | Mark-to-market drawdown + auto stop-loss (needs position-level tracking) | ⬜ |
+| **3 — Key custody** | Wallet seeds **encrypted at rest** behind a KeyVault (envelope encryption) | ✅ shipped |
+| **3.1 — Hardening** | KMS-native signing · audit-reconciliation worker · rate limiting + key rotation | ⬜ next |
 | **4 — Rails & scale** | Fiat settlement (Stripe test mode) · multi-instance ops | ⬜ |
 | **5 — Validation / GTM** | Design-partner pilots; confirm the policy primitives partners will pay for | ⬜ |
 
 ### Immediate next steps
-1. **KMS-backed signing** — biggest "before real money" item (seeds currently in the DB).
-2. **Drawdown / stop-loss (Phase 2.1)** — the one revenue control deliberately deferred until positions are tracked, so the metric is honest rather than cash-flow-only.
-3. **Audit reconciliation worker** — retry `failed` on-chain writes; alert on backlog.
+1. **KMS-native signing (Phase 3.1)** — keep the key inside the HSM (KMS secp256k1
+   sign) so it never enters process memory, even transiently.
+2. **Audit reconciliation worker** — retry `failed` on-chain writes; alert on backlog.
+3. **Drawdown / stop-loss (Phase 2.1)** — deferred until positions are tracked, so
+   the risk metric is honest rather than cash-flow-only.

@@ -71,7 +71,7 @@ paymentsRouter.post('/:id/pay', async (req, res) => {
   // Approved + freshly reserved → write the audit entry (hash on-chain), then persist.
   if (reservation.decision === 'approved' && !reservation.replayed) {
     const rec = await ledger.record(
-      { address: agent.wallet_address, seed: agent.wallet_seed, funded: agent.wallet_funded },
+      { address: agent.wallet_address, seal: agent.wallet_seal, funded: agent.wallet_funded },
       {
         tx_id: tx.tx_id,
         agent_id: agent.agent_id,

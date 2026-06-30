@@ -89,7 +89,7 @@ agentsRouter.post('/', requireOrg, async (req, res) => {
     agent_type: agentType,
     name,
     wallet_address: wallet.address,
-    wallet_seed: wallet.seed,
+    wallet_seal: wallet.seal,
     wallet_funded: wallet.funded,
     agent_token_hash: hashToken(agentToken),
     policy_id: `pol_${randomUUID().slice(0, 8)}`,
@@ -164,8 +164,8 @@ async function setFrozen(id: string, frozen: boolean, res: Response) {
   return res.json({ agent_id: agent.agent_id, frozen: agent.frozen });
 }
 
-/** Strip secrets (wallet seed, token hash) before returning an agent over the API. */
+/** Strip secrets (sealed wallet key, token hash) before returning an agent over the API. */
 function publicAgent(a: Agent) {
-  const { wallet_seed, agent_token_hash, ...safe } = a;
+  const { wallet_seal, agent_token_hash, ...safe } = a;
   return safe;
 }

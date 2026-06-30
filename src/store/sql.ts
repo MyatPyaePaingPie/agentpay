@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS agents (
   agent_type       text NOT NULL DEFAULT 'cost',
   name             text NOT NULL,
   wallet_address   text NOT NULL,
-  wallet_seed      text,
+  wallet_seal      text,
   wallet_funded    boolean NOT NULL DEFAULT false,
   agent_token_hash text NOT NULL,
   policy_id        text NOT NULL,
@@ -71,7 +71,7 @@ interface AgentRow {
   agent_type: AgentType;
   name: string;
   wallet_address: string;
-  wallet_seed: string | null;
+  wallet_seal: string | null;
   wallet_funded: boolean;
   agent_token_hash: string;
   policy_id: string;
@@ -107,7 +107,7 @@ function toAgent(r: AgentRow): Agent {
     agent_type: r.agent_type,
     name: r.name,
     wallet_address: r.wallet_address,
-    wallet_seed: r.wallet_seed ?? undefined,
+    wallet_seal: r.wallet_seal ?? undefined,
     wallet_funded: r.wallet_funded,
     agent_token_hash: r.agent_token_hash,
     policy_id: r.policy_id,
@@ -168,10 +168,10 @@ export class SqlStore implements Store {
   async createAgent(agent: Agent): Promise<Agent> {
     await this.db.query(
       `INSERT INTO agents
-         (agent_id, org_id, agent_type, name, wallet_address, wallet_seed, wallet_funded, agent_token_hash, policy_id, policy, frozen, created_at)
+         (agent_id, org_id, agent_type, name, wallet_address, wallet_seal, wallet_funded, agent_token_hash, policy_id, policy, frozen, created_at)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
       [
-        agent.agent_id, agent.org_id, agent.agent_type, agent.name, agent.wallet_address, agent.wallet_seed ?? null,
+        agent.agent_id, agent.org_id, agent.agent_type, agent.name, agent.wallet_address, agent.wallet_seal ?? null,
         agent.wallet_funded, agent.agent_token_hash, agent.policy_id, JSON.stringify(agent.policy),
         agent.frozen, agent.created_at,
       ],
@@ -200,11 +200,11 @@ export class SqlStore implements Store {
   async updateAgent(agent: Agent): Promise<Agent> {
     await this.db.query(
       `UPDATE agents
-          SET org_id=$2, agent_type=$3, name=$4, wallet_address=$5, wallet_seed=$6, wallet_funded=$7,
+          SET org_id=$2, agent_type=$3, name=$4, wallet_address=$5, wallet_seal=$6, wallet_funded=$7,
               agent_token_hash=$8, policy_id=$9, policy=$10, frozen=$11, created_at=$12
         WHERE agent_id=$1`,
       [
-        agent.agent_id, agent.org_id, agent.agent_type, agent.name, agent.wallet_address, agent.wallet_seed ?? null,
+        agent.agent_id, agent.org_id, agent.agent_type, agent.name, agent.wallet_address, agent.wallet_seal ?? null,
         agent.wallet_funded, agent.agent_token_hash, agent.policy_id, JSON.stringify(agent.policy),
         agent.frozen, agent.created_at,
       ],

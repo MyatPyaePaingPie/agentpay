@@ -21,7 +21,7 @@ function sampleAgent(id: string, over: Partial<Agent['policy']> = {}): Agent {
     agent_type: 'cost',
     name: `agent-${id}`,
     wallet_address: `r${id}Address`,
-    wallet_seed: `s${id}Seed`,
+    wallet_seal: `s${id}Seed`,
     wallet_funded: true,
     agent_token_hash: `hash-${id}`,
     policy_id: `pol_${id}`,

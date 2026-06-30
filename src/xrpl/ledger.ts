@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { Client, Wallet, Payment, convertStringToHex } from 'xrpl';
 import { config } from '../config';
+import { keyVault } from '../util/keyvault';
 
 export interface AuditRecord {
   tx_id: string;
@@ -29,14 +30,14 @@ export function auditHash(rec: AuditRecord): string {
 
 export interface ProvisionedWallet {
   address: string;
-  seed: string;
+  seal: string;       // SEALED wallet seed (never the raw seed)
   funded: boolean;
 }
 
 /** Who signs an audit entry: the agent's own funded wallet, or the platform fallback. */
 export interface Signer {
   address: string;
-  seed?: string;
+  seal?: string;      // SEALED wallet seed; opened only here, at signing time
   funded: boolean;
 }
 
@@ -103,7 +104,8 @@ class XrplLedger {
         console.warn('[xrpl] agent wallet funding failed, will use platform signer:', (err as Error).message);
       }
     }
-    return { address: wallet.address, seed: wallet.seed!, funded };
+    // Seal the seed immediately — the raw seed never leaves this function.
+    return { address: wallet.address, seal: keyVault.seal(wallet.seed!), funded };
   }
 
   /**
@@ -125,8 +127,8 @@ class XrplLedger {
       return { audit_hash: hash, ledger: 'failed', signer: 'none' };
     }
 
-    const useAgent = signer.funded && !!signer.seed;
-    const wallet = useAgent ? Wallet.fromSeed(signer.seed!) : this.platform;
+    const useAgent = signer.funded && !!signer.seal;
+    const wallet = useAgent ? Wallet.fromSeed(keyVault.open(signer.seal!)) : this.platform;
     if (!wallet) return { audit_hash: hash, ledger: 'failed', signer: 'none' };
 
     try {

@@ -1,8 +1,18 @@
 import 'dotenv/config';
+import { createHash } from 'node:crypto';
 
 // Published example defaults. Allowed for local/dev convenience, refused in prod.
 const DEFAULT_API_KEY = 'demo-key';
 const DEFAULT_HUMAN_AUTH = 'human-override';
+
+// 32-byte key for sealing agent wallet seeds at rest. Derived from MASTER_KEY;
+// a fixed dev key is used when unset (refused in production).
+function loadMasterKey(): { key: Buffer; isDev: boolean } {
+  const raw = process.env.MASTER_KEY;
+  const key = createHash('sha256').update(raw ?? 'agentpay-dev-only-master-key').digest();
+  return { key, isDev: !raw };
+}
+const master = loadMasterKey();
 
 /**
  * Map of organization API key -> org id. One org by default; add more via
@@ -32,6 +42,9 @@ export const config = {
   corsOrigin: process.env.CORS_ORIGIN ?? '*',
   // When set, persist to PostgreSQL; otherwise use the in-memory store.
   databaseUrl: process.env.DATABASE_URL || undefined,
+  // Master key for the key vault (seals agent wallet seeds at rest).
+  masterKey: master.key,
+  masterKeyIsDev: master.isDev,
   xrpl: {
     enabled: (process.env.XRPL_ENABLED ?? 'true').toLowerCase() === 'true',
     endpoint: process.env.XRPL_ENDPOINT ?? 'wss://s.altnet.rippletest.net:51233',
@@ -53,6 +66,7 @@ export function assertSecretsOk(): void {
   if (!process.env.HUMAN_AUTH_TOKEN || process.env.HUMAN_AUTH_TOKEN === DEFAULT_HUMAN_AUTH) {
     weak.push('HUMAN_AUTH_TOKEN');
   }
+  if (master.isDev) weak.push('MASTER_KEY');
   if (weak.length) {
     throw new Error(
       `refusing to start in production with missing/default secrets: ${weak.join(', ')}`,

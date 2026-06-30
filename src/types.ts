@@ -29,7 +29,7 @@ export interface Agent {
   agent_type: AgentType;        // 'cost' (default) or 'revenue'
   name: string;
   wallet_address: string;       // XRPL classic address — the agent's identity
-  wallet_seed?: string;         // POC ONLY: kept in store, never returned by the API
+  wallet_seal?: string;         // SEALED (encrypted) wallet seed; opened only at signing time
   wallet_funded: boolean;       // funded on the testnet → can sign its own audit entries
   agent_token_hash: string;     // sha256 of the agent's scoped token (for /pay); raw token shown once
   policy_id: string;

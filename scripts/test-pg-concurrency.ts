@@ -26,7 +26,7 @@ function sampleAgent(id: string): Agent {
     agent_type: 'cost',
     name: id,
     wallet_address: `r${id}`,
-    wallet_seed: `s${id}`,
+    wallet_seal: `s${id}`,
     wallet_funded: false,
     agent_token_hash: `h${id}`,
     policy_id: `pol_${id}`,

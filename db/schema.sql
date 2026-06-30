@@ -8,7 +8,7 @@ CREATE TABLE IF NOT EXISTS agents (
   agent_type       text NOT NULL DEFAULT 'cost',  -- 'cost' | 'revenue'
   name             text NOT NULL,
   wallet_address   text NOT NULL,
-  wallet_seed      text,                          -- POC ONLY: use a KMS/HSM in production
+  wallet_seal      text,                          -- SEALED (AES-256-GCM) wallet seed; master key via KMS in prod
   wallet_funded    boolean NOT NULL DEFAULT false,
   agent_token_hash text NOT NULL,                 -- sha256 of the agent's scoped token
   policy_id        text NOT NULL,
