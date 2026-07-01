@@ -57,6 +57,7 @@ Policy changes and the kill switch additionally require `x-human-auth: <HUMAN_AU
 | `GET` | `/agents/:id/transactions` | owner or agent | Per-agent transaction history |
 | `POST` | `/agents/:id/return` | owner or agent | **(revenue)** Record a capital return; replenishes the envelope, updates P&L |
 | `GET` | `/agents/:id/pnl` | owner or agent | **(revenue)** Realized P&L / ROI snapshot |
+| `GET` | `/fitness` | operator | Org-wide net-of-burn rollup: Σ revenue realized_pnl − Σ cost burn |
 | `PATCH` | `/agents/:id/policy` | operator + **human** | Update policy (validated) |
 | `POST` | `/agents/:id/freeze` · `/unfreeze` | operator + **human** | Kill switch |
 
@@ -74,6 +75,19 @@ POST /agents          (x-api-key)
 { "name": "trader-01", "agent_type": "revenue",
   "capital_envelope": 1000, "max_position_per_tx": 200,
   "allowed_categories": ["trading"] }
+```
+
+### Fitness (org rollup)
+
+One call for `fitness = Σ(revenue agents' realized_pnl) − Σ(cost agents' approved
+spend)`, so a treasury/orchestration layer gets net-of-burn in one place instead
+of aggregating per agent client-side. Operator credential only.
+
+```http
+GET /fitness          (x-api-key)
+→ { org_id, fitness, revenue_realized_pnl, cost_burn,
+    agents: [ { agent_id, name, agent_type, deployed, returned,
+                outstanding, realized_pnl, roi, contribution } ] }
 ```
 
 ### Provision

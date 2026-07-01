@@ -1,7 +1,16 @@
-import { Agent, Transaction } from '../types';
+import { Agent, AgentType, Transaction } from '../types';
 import { decide, computePnl, Pnl, startOfUtcDay, velocityWindowStart } from '../policy/engine';
 
 export type { Pnl };
+
+/** Per-agent capital aggregate used to roll up org fitness. Amounts in cents. */
+export interface AgentLedger {
+  agent_id: string;
+  name: string;
+  agent_type: AgentType;
+  deployedCents: number;   // Σ approved spend (revenue: deployed capital; cost: burn)
+  returnedCents: number;   // Σ returns (revenue only)
+}
 
 /** Input to recording a revenue inflow (a capital return). */
 export interface RecordReturnInput {
@@ -65,6 +74,8 @@ export interface Store {
   recordReturn(input: RecordReturnInput): Promise<{ tx: Transaction; pnl: Pnl }>;
   /** Realized P&L snapshot for an agent. */
   getPnl(agentId: string): Promise<Pnl>;
+  /** Per-agent capital aggregates for every agent in an org (for the fitness rollup). */
+  orgLedgerSummary(orgId: string): Promise<AgentLedger[]>;
   close(): Promise<void>;
 }
 
@@ -232,6 +243,23 @@ export class InMemoryStore implements Store {
 
   async getPnl(agentId: string): Promise<Pnl> {
     return this.pnlFrom(this.txs.get(agentId) ?? []);
+  }
+
+  async orgLedgerSummary(orgId: string): Promise<AgentLedger[]> {
+    return [...this.agents.values()]
+      .filter((a) => a.org_id === orgId)
+      .map((a) => {
+        const txs = this.txs.get(a.agent_id) ?? [];
+        return {
+          agent_id: a.agent_id,
+          name: a.name,
+          agent_type: a.agent_type,
+          deployedCents: txs
+            .filter((t) => t.kind === 'spend' && t.decision === 'approved')
+            .reduce((s, t) => s + t.amount, 0),
+          returnedCents: txs.filter((t) => t.kind === 'return').reduce((s, t) => s + t.amount, 0),
+        };
+      });
   }
 
   private pnlFrom(history: Transaction[]): Pnl {

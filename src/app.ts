@@ -5,6 +5,7 @@ import { authenticate } from './middleware/auth';
 import { notFound, errorHandler } from './middleware/error';
 import { agentsRouter } from './routes/agents';
 import { paymentsRouter } from './routes/payments';
+import { fitnessRouter } from './routes/fitness';
 
 export function createApp() {
   const app = express();
@@ -16,6 +17,8 @@ export function createApp() {
   // Every agent + payment route authenticates the caller (org key or agent token).
   app.use('/agents', authenticate, agentsRouter);
   app.use('/agents', authenticate, paymentsRouter);
+  // Org-wide fitness rollup (operator only).
+  app.use('/fitness', authenticate, fitnessRouter);
 
   app.use(notFound);
   app.use(errorHandler);

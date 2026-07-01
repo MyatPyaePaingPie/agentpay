@@ -6,6 +6,7 @@ import {
   ReserveSpendResult,
   RecordReturnInput,
   AuditUpdate,
+  AgentLedger,
   buildReservedTx,
 } from './store';
 
@@ -328,6 +329,28 @@ export class SqlStore implements Store {
   async getPnl(agentId: string): Promise<Pnl> {
     const { deployedCents, returnedCents } = await this.deployedReturned(this.db, agentId);
     return computePnl(deployedCents, returnedCents);
+  }
+
+  async orgLedgerSummary(orgId: string): Promise<AgentLedger[]> {
+    const { rows } = await this.db.query<{
+      agent_id: string; name: string; agent_type: AgentType; deployed: number | string; returned: number | string;
+    }>(
+      `SELECT a.agent_id, a.name, a.agent_type,
+         COALESCE(SUM(t.amount) FILTER (WHERE t.kind='spend' AND t.decision='approved'), 0) AS deployed,
+         COALESCE(SUM(t.amount) FILTER (WHERE t.kind='return'), 0) AS returned
+       FROM agents a LEFT JOIN transactions t ON t.agent_id = a.agent_id
+       WHERE a.org_id = $1
+       GROUP BY a.agent_id, a.name, a.agent_type
+       ORDER BY a.agent_id`,
+      [orgId],
+    );
+    return rows.map((r) => ({
+      agent_id: r.agent_id,
+      name: r.name,
+      agent_type: r.agent_type,
+      deployedCents: Number(r.deployed),
+      returnedCents: Number(r.returned),
+    }));
   }
 
   async close(): Promise<void> {

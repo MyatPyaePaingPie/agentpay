@@ -12,7 +12,7 @@ import type { AddressInfo } from 'node:net';
 process.env.NODE_ENV = 'test';
 process.env.XRPL_ENABLED = 'false';
 process.env.AGENTPAY_STORE = 'memory'; // fast, no disk state for tests
-process.env.API_KEYS_JSON = JSON.stringify({ 'key-org1': 'org1', 'key-org2': 'org2' });
+process.env.API_KEYS_JSON = JSON.stringify({ 'key-org1': 'org1', 'key-org2': 'org2', 'key-fit': 'org_fit' });
 const HUMAN = 'human-override';
 
 const { initStore } = await import('../src/store/index.js');
@@ -165,7 +165,26 @@ async function main() {
   ok(Math.abs((pnl.roi as number) + 0.6667) < 0.001, 'revenue: ROI ≈ -0.667');
   ok((await call('POST', `/agents/${idB}/return`, { key: 'key-org1', body: { amount: 5 } })).status === 400, 'returns rejected for a cost agent → 400');
 
-  console.log(`\nAll ${passed} HTTP security + revenue checks passed.`);
+  // --- Fitness rollup: fresh org, known numbers ---
+  const cost = await call('POST', '/agents', { key: 'key-fit', body: { name: 'metabolism', agent_type: 'cost', daily_limit: 100, hard_limit_per_tx: 50, allowed_categories: ['compute'] } });
+  const idCost = cost.json.agent_id as string;
+  await call('POST', `/agents/${idCost}/pay`, { key: 'key-fit', body: { vendor: 'gpu', amount: 30, category: 'compute' } });
+  await call('POST', `/agents/${idCost}/pay`, { key: 'key-fit', body: { vendor: 'gpu', amount: 20, category: 'compute' } }); // burn = 50
+
+  const revA = await call('POST', '/agents', { key: 'key-fit', body: { name: 'resale-r1', agent_type: 'revenue', capital_envelope: 200, max_position_per_tx: 100, allowed_categories: ['resale'] } });
+  const idRev = revA.json.agent_id as string;
+  const revToken = revA.json.agent_token as string;
+  await call('POST', `/agents/${idRev}/pay`, { key: 'key-fit', body: { vendor: 'mkt', amount: 80, category: 'resale' } });
+  await call('POST', `/agents/${idRev}/pay`, { key: 'key-fit', body: { vendor: 'mkt', amount: 80, category: 'resale' } }); // deployed = 160
+  await call('POST', `/agents/${idRev}/return`, { key: 'key-fit', body: { amount: 50, source: 'sold' } });                  // returned = 50, realized = -110
+
+  const fit = (await call('GET', '/fitness', { key: 'key-fit' })).json;
+  // fitness = revenue realized_pnl (-110) − cost burn (50) = -160
+  ok(fit.fitness === -160 && fit.revenue_realized_pnl === -110 && fit.cost_burn === 50, `fitness rollup: -160 = -110 revenue − 50 burn (got fitness ${fit.fitness}, rev ${fit.revenue_realized_pnl}, burn ${fit.cost_burn})`);
+  ok(Array.isArray(fit.agents) && fit.agents.length === 2, 'fitness includes per-agent breakdown (2 agents)');
+  ok((await call('GET', '/fitness', { agentToken: revToken })).status === 403, 'agent token cannot read org fitness → 403');
+
+  console.log(`\nAll ${passed} HTTP security + revenue + fitness checks passed.`);
 }
 
 main()

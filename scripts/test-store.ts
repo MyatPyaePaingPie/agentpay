@@ -76,6 +76,12 @@ async function runContract(name: string, store: Store): Promise<void> {
   assert.equal(i2.tx.tx_id, 't2', `${name}: replay returns original tx`);
   assert.equal((await store.listTransactions('a1')).length, 2, `${name}: replay did not insert a row`);
 
+  // orgLedgerSummary: scoped to org, sums approved spend (40 + 10 cents), no returns
+  const summary = await store.orgLedgerSummary('org_test');
+  assert.deepEqual(summary.map((s) => s.agent_id), ['a1'], `${name}: orgLedgerSummary scoped by org`);
+  assert.equal(summary[0].deployedCents, 50, `${name}: orgLedgerSummary sums approved spend`);
+  assert.equal(summary[0].returnedCents, 0, `${name}: orgLedgerSummary returns 0 for cost agent`);
+
   await store.close();
   console.log(`  ✓ ${name} contract passed`);
 }
